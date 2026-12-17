@@ -6,8 +6,8 @@ AntiBase is a lightweight obfuscation plugin for Paper servers designed to hide 
 
 AntiBase intercepts outgoing packets to hide underground structures and entities:
 - **Visibility Scanning**: `connected` mode (default) floods through open space so entire connected caves are preloaded before you walk in, including rooms around corners. `line-of-sight` mode keeps the old ray method if you want stronger corner hiding.
-- **Occlusion**: hidden blocks are sent as AIR in initial chunks. Once a block is known hidden on the client, further updates for it are just suppressed.
-- **Entity Hiding**: players and mobs without actual line of sight are removed from the tracker. Players stay in the TAB list.
+- **Occlusion**: hidden blocks are sent as AIR in initial chunks. Once a block is known hidden on the client, further updates for it are just suppressed. Block events (chest lids, pistons, note blocks), block break progress and break particles at hidden positions are dropped too.
+- **Entity Hiding**: players and mobs without actual line of sight are removed from the tracker. Players stay in the TAB list unless another plugin, such as a vanish plugin, also hides them from that viewer. Players outside entity tracking range are never hidden, so `/msg`, `/tpa` and tab-complete keep working.
 
 ## Features
 
@@ -22,7 +22,7 @@ AntiBase intercepts outgoing packets to hide underground structures and entities
 
 ## Installation
 
-1. Drop AntiBase.jar into your `plugins` folder. Requires Paper or Folia 26.2, Java 25 and PacketEvents 2.14.0 as a separate plugin.
+1. Drop AntiBase.jar into your `plugins` folder. Requires Paper or Folia 26.2 or newer (tested on 26.2 and 26.3), Java 25 and PacketEvents 2.15.1 as a separate plugin.
 2. Restart the server.
 3. Configure `hide-below-y` in the `config.yml` (default is 0).
 
@@ -53,9 +53,14 @@ Old `proximity-distance` and `replacement-block` settings are ignored (hidden te
 
 Permissions default to operators.
 
+## Known limitations
+
+- **Light data is not masked.** Light levels are sent as they are, so a modded client can still spot light from torches or lava inside a sealed base, even though the blocks themselves are hidden.
+- **Folia** is supported, but it is only covered by unit tests, not by a live Folia server.
+
 ## Building
 
-`./gradlew clean build` with JDK 25. This compiles the plugin and runs the unit + regression tests. There are also gradle tasks for the cave simulation (`caveSimulation`), the old-method baseline (`caveBaseline`), the visibility benchmark (`visibilityBenchmark`) and an optional real-Paper chest state check (`paperChestVerification`). GitHub Actions builds and tests on Linux and Windows.
+`./gradlew clean build` with JDK 25 or newer (the Gradle wrapper is 9.9.4; older wrappers can't compile a changed build script on JDK 27). This compiles the plugin and runs the unit + regression tests. There are also gradle tasks for the cave simulation (`caveSimulation`), the old-method baseline (`caveBaseline`), the visibility benchmark (`visibilityBenchmark`) and an optional real-Paper chest state check (`paperChestVerification`). GitHub Actions builds and tests on Linux and Windows. Every push to `main` updates the `latest` release in place; its jar name carries the CI run number (e.g. `1.7.0-SNAPSHOT-b42`) so builds can be told apart.
 
 ---
-*Requires Paper 26.2 and PacketEvents 2.14.0. Folia is supported.*
+*Requires Paper 26.2+ and PacketEvents 2.15.1. Folia is supported.*

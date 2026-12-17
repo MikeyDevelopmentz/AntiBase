@@ -68,7 +68,7 @@ class BlockUpdatesTest {
         when(server.createBlockData(Material.AIR)).thenReturn(air);
         chunk = mock(Chunk.class);
         when(world.getChunkAt(anyInt(), anyInt())).thenReturn(chunk);
-        when(chunk.getTileEntities(false)).thenReturn(new BlockState[0]);
+        when(chunk.getTileEntities(any(java.util.function.Predicate.class), eq(false))).thenReturn(java.util.List.of());
         when(chunk.getBlock(anyInt(), anyInt(), anyInt())).thenAnswer(call -> {
             Block block = mock(Block.class);
             long key = Coordinates.block(call.getArgument(0), call.getArgument(1), call.getArgument(2));
@@ -106,7 +106,7 @@ class BlockUpdatesTest {
         long target = Coordinates.block(1, -8, 1);
         visibility.set(snapshot(target));
         updates.enqueue(id, worldId, target);
-        visibility.set(VisibilitySnapshot.EMPTY); // door closes before this batch goes out
+        visibility.set(VisibilitySnapshot.EMPTY); // Door closes before this batch goes out
         updates.flush(16384, 4096);
         assertSame(air, sentChanges(player).get(Position.block(1, -8, 1)));
     }
@@ -117,7 +117,7 @@ class BlockUpdatesTest {
         visibility.set(snapshot(target));
         updates.enqueue(id, worldId, target);
         BlockData chestData = mock(BlockData.class);
-        data.put(target, chestData); // changed since the sight snapshot was taken
+        data.put(target, chestData); // Changed since the sight snapshot was taken
         TileState chest = mock(TileState.class);
         when(chest.getX()).thenReturn(1);
         when(chest.getY()).thenReturn(-8);
@@ -128,7 +128,18 @@ class BlockUpdatesTest {
         when(hidden.getX()).thenReturn(2);
         when(hidden.getY()).thenReturn(-8);
         when(hidden.getZ()).thenReturn(1);
-        when(chunk.getTileEntities(false)).thenReturn(new BlockState[]{chest, hidden});
+        // Paper runs the filter on the block before it builds any state
+        when(chunk.getTileEntities(any(java.util.function.Predicate.class), eq(false))).thenAnswer(call -> {
+            java.util.function.Predicate<org.bukkit.block.Block> filter = call.getArgument(0);
+            return java.util.stream.Stream.of(chest, hidden).filter(tile -> {
+                int x = tile.getX(), y = tile.getY(), z = tile.getZ();
+                Block block = mock(Block.class);
+                when(block.getX()).thenReturn(x);
+                when(block.getY()).thenReturn(y);
+                when(block.getZ()).thenReturn(z);
+                return filter.test(block);
+            }).toList();
+        });
         updates.flush(16384, 4096);
         assertSame(chestData, sentChanges(player).get(Position.block(1, -8, 1)));
         var order = inOrder(player);

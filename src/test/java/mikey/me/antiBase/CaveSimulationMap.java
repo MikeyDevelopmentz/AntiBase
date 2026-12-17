@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-/** deterministic editable multi chunk test world, no bukkit or worldgen involved */
+/** Deterministic editable multi-chunk test world with no Bukkit or worldgen involved. */
 final class CaveSimulationMap implements VisibilityScanner.BlockAccess {
     static final int SIZE = 192, HEIGHT = 64, MIN = -96, MIN_Y = -64;
     static final String[] PALETTE = {"minecraft:air", "minecraft:stone", "minecraft:deepslate[axis=y]",
@@ -32,19 +32,19 @@ final class CaveSimulationMap implements VisibilityScanner.BlockAccess {
         box(-72,-51,-80,-25,-47,-76,0);
         box(-29,-51,-78,-25,-47,-55,0);
         box(-48,-51,-80,-48,-47,-76,1);
-        set(-48,-49,-78,0); // one cell slit then a bent corridor
+        set(-48,-49,-78,0); // One-cell slit, then a bent corridor
         passage(new double[][]{{48,-17,-46},{42,-32,-64},{42,-48,-76}}, 2.5, false);
-        box(40,-50,-78,59,-46,-74,0); // mining gallery, solid rock starts at x=60
+        box(40,-50,-78,59,-46,-74,0); // Mining gallery, solid rock starts at x=60
         for (int y=-46; y<=-41; y++) for (int z=10; z<=40; z++) for (int x=37; x<=63; x++) {
             if (material(x,y,z)==0) set(x,y,z,3);
         }
-        // pillars + hanging ledges make narrow partly occluded views
+        // Pillars and hanging ledges make narrow, partly occluded views
         box(6,-46,6,8,-8,8,2);
         box(-13,-45,8,-11,-10,10,2);
         box(-8,-15,-10,14,-13,-8,1);
         for (int x=-6; x<=6; x+=4) box(x,-22,14,x+1,-11,15,2);
-        box(22,-34,8,22,-30,12,4); // glass across a connecting tunnel
-        // sealed base in its own obsidian shell, within sight radius of the upper chamber
+        box(22,-34,8,22,-30,12,4); // Glass across a connecting tunnel
+        // Sealed base in its own obsidian shell, within sight radius of the upper chamber
         box(53,-45,-67,67,-35,-53,5);
         box(54,-44,-66,66,-36,-54,0);
         box(59,-44,-61,61,-44,-59,6);

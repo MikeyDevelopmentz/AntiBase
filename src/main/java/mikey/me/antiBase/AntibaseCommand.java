@@ -82,7 +82,7 @@ public final class AntibaseCommand implements TabExecutor {
             return true;
         }
         if (operation.equals("off")) {
-            // keep the last interaction even if capture ends before the next log interval
+            // Keep the last interaction even if capture ends before the next log interval
             plugin.diagnostics().flush(plugin.getLogger(), plugin.getMovementListener().queueStatus());
         }
         plugin.diagnostics().configure(operation.equals("on"), target == null ? null : target.getUniqueId(),

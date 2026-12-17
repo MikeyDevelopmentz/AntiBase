@@ -103,5 +103,40 @@ class InteractionVisibilityTest {
         interactions.remove(player);
         assertFalse(interactions.allows(player, world, 3, -8, 0));
     }
-}
 
+    @Test
+    void lookupMatchesAllowsAndSections() {
+        AtomicLong now = new AtomicLong(100);
+        InteractionVisibility interactions = new InteractionVisibility(now::get);
+        UUID player = UUID.randomUUID(), world = UUID.randomUUID();
+        assertNull(interactions.lookup(player, world), "nothing pinned, chunk masking skips the per block checks");
+        interactions.pin(player, world, -17, -8, 33);
+        InteractionVisibility.Lookup lookup = interactions.lookup(player, world);
+        assertNotNull(lookup);
+        assertTrue(lookup.allows(-17, -8, 33));
+        assertFalse(lookup.allows(-16, -8, 33));
+        assertTrue(lookup.touchesSection(-2, -1, 2));
+        assertFalse(lookup.touchesSection(-1, -1, 2));
+        assertNull(interactions.lookup(player, UUID.randomUUID()), "other world");
+        now.addAndGet(2_000_000_001L);
+        assertNull(interactions.lookup(player, world), "expired pin");
+    }
+
+    @Test
+    void expireHidesPinsAndLocalSightNextDrain() {
+        AtomicLong now = new AtomicLong(100);
+        InteractionVisibility interactions = new InteractionVisibility(now::get);
+        UUID player = UUID.randomUUID(), world = UUID.randomUUID();
+        interactions.pin(player, world, 1, -8, 0);
+        LongHashSet sight = new LongHashSet(1);
+        sight.add(Coordinates.block(5, -8, 0));
+        interactions.local(player, world, new VisibilitySnapshot(sight, new LongHashSet(0)));
+        interactions.expire(player);
+        assertFalse(interactions.allows(player, world, 1, -8, 0));
+        assertFalse(interactions.allows(player, world, 5, -8, 0));
+        LongHashSet refreshed = new LongHashSet(2);
+        interactions.drainRefreshes((id, worldId, blocks) -> blocks.forEach(refreshed::add));
+        assertTrue(refreshed.contains(Coordinates.block(1, -8, 0)));
+        assertTrue(refreshed.contains(Coordinates.block(5, -8, 0)));
+    }
+}

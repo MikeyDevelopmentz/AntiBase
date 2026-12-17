@@ -14,19 +14,20 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '25'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
+      # The run number goes into the jar version so every release build can be told apart
       - name: Build and run regression tests
         shell: bash
-        run: bash ./gradlew --no-daemon clean build
+        run: bash ./gradlew --no-daemon clean build -PbuildNumber=${{ github.run_number }}
       - name: Verify connected rendering on the full cave map
         shell: bash
-        run: bash ./gradlew --no-daemon caveSimulation
-      - uses: actions/upload-artifact@v4
+        run: bash ./gradlew --no-daemon caveSimulation -PbuildNumber=${{ github.run_number }}
+      - uses: actions/upload-artifact@v7
         with:
           name: AntiBase-${{ matrix.os }}
           path: |
@@ -35,7 +36,7 @@ jobs:
           if-no-files-found: error
       - name: Upload test reports
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-reports-${{ matrix.os }}
           path: build/reports/tests/test/
@@ -46,14 +47,36 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    # Two quick pushes must not interleave their release updates
+    concurrency:
+      group: release-latest
+      cancel-in-progress: false
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: AntiBase-ubuntu-latest
-      # replaces the old latest release every push
+      # Moves the existing release to this build in place, so there is never a moment without
+      # one. Only creates it when it does not exist yet
       - name: Update latest release
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
         run: |
-          gh release delete latest --cleanup-tag --yes -R ${{ github.repository }} || true
-          gh release create latest libs/*.jar -R ${{ github.repository }} --target ${{ github.sha }} --title "latest build" --notes "auto build from ${{ github.sha }}"
+          shopt -s nullglob
+          jars=(libs/*.jar)
+          if [ ${#jars[@]} -eq 0 ]; then echo "No jar to release" >&2; exit 1; fi
+          notes="auto build from $SHA"
+          if gh release view latest -R "$REPO" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$REPO/git/refs/tags/latest" -f sha="$SHA" -F force=true >/dev/null \
+              || gh api -X POST "repos/$REPO/git/refs" -f ref=refs/tags/latest -f sha="$SHA" >/dev/null
+            gh release upload latest "${jars[@]}" --clobber -R "$REPO"
+            # Jar names carry the build number, so drop the previous build's jar
+            keep=$(printf '%s\n' "${jars[@]##*/}")
+            gh release view latest -R "$REPO" --json assets -q '.assets[].name' | while read -r asset; do
+              grep -qxF "$asset" <<<"$keep" || gh release delete-asset latest "$asset" -y -R "$REPO"
+            done
+            gh release edit latest -R "$REPO" --title "latest build" --notes "$notes"
+          else
+            gh release create latest "${jars[@]}" -R "$REPO" --target "$SHA" --title "latest build" --notes "$notes"
+          fi

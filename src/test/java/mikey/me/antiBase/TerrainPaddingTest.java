@@ -18,7 +18,7 @@ class TerrainPaddingTest {
         VisibilitySnapshot padded = TerrainPadding.add(map, original, BOUNDS, 0, 2, Integer.MAX_VALUE);
         assertTrue(original.isTerrainVisible(1,-8,0));
         assertFalse(original.isTerrainVisible(2,-8,0));
-        // pretend the client mined these before any server response arrives
+        // Pretend the client mined these before any server response arrives
         for (int minedX = 1; minedX <= 2; minedX++) {
             for (int[] face : new int[][]{{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}}) {
                 int x = minedX + face[0], y = -8 + face[1], z = face[2];
@@ -35,7 +35,7 @@ class TerrainPaddingTest {
         VisibilityScanner.BlockAccess map = (x,y,z) -> {
             if (y == -8 && z == 0) {
                 if (x == 0 || x == 2) return 0;
-                if (x == 3) return 2; // chest inside the sealed room
+                if (x == 3) return 2; // Chest inside the sealed room
             }
             return 1;
         };

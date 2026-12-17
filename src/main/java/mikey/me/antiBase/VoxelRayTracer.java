@@ -1,6 +1,6 @@
 package mikey.me.antiBase;
 
-/** voxel walk. reveals the ray path + the first opaque surface, nothing more */
+/** Voxel walk that reveals the ray path and the first opaque surface, nothing more. */
 final class VoxelRayTracer {
     private static final double EPSILON = 1.0e-9;
     private final VisibilityScanner.BlockAccess world;
@@ -45,7 +45,7 @@ final class VoxelRayTracer {
         return trace(targetX, targetY, targetZ, true);
     }
 
-    /** an entity sitting inside an opaque block is not a visible surface */
+    /** An entity sitting inside an opaque block is not a visible surface. */
     boolean traceOpen(double targetX, double targetY, double targetZ) {
         return trace(targetX, targetY, targetZ, false);
     }
@@ -71,8 +71,8 @@ final class VoxelRayTracer {
             int axes = (nextX <= next + EPSILON ? 1 : 0)
                     | (nextY <= next + EPSILON ? 2 : 0)
                     | (nextZ <= next + EPSILON ? 4 : 0);
-            // a diagonal ray must not slip between two opaque voxels touching at a corner.
-            // check the side cells before stepping diagonally
+            // A diagonal ray must not slip between two opaque voxels touching at a corner
+            // Check the side cells before stepping diagonally
             boolean blocked = false;
             for (int subset = 1; subset < 8; subset++) {
                 if (subset == axes || (subset & axes) != subset) continue;
@@ -93,7 +93,7 @@ final class VoxelRayTracer {
         if (exhausted() || y < minY || y >= maxY) return -1;
         remainingSteps--;
         int type = world.blockAt(x, y, z);
-        // touching a side cell on a zero area edge doesnt reveal it
+        // Touching a side cell on a zero-area edge does not reveal it
         if (reveal && type >= 0 && y < hideBelow) {
             visitor.visit(x, y, z, type);
         }

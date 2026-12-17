@@ -32,7 +32,7 @@ public final class EntityListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onFallingBlockChange(EntityChangeBlockEvent event) {
-        // paper fires this BEFORE the source turns to air and before the landing block exists
+        // Paper fires this before the source turns to air and before the landing block exists
         if (event.isCancelled() || !(event.getEntity() instanceof FallingBlock)
                 || !plugin.isObfuscationEnabled() || obfuscator.isWorldBlacklisted(event.getBlock().getWorld())) return;
         plugin.getMovementListener().queueFallingBlockChange(event.getBlock(), event.getBlockData());

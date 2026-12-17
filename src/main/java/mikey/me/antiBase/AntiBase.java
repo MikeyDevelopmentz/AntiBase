@@ -14,6 +14,7 @@ import java.util.logging.Level;
 public final class AntiBase extends JavaPlugin {
     private final Map<UUID, ViewerState> viewers = new ConcurrentHashMap<>();
     private final Map<UUID, Set<UUID>> hiddenPlayers = new ConcurrentHashMap<>();
+    private final TabRemovals tabRemovals = new TabRemovals();
     private final Set<UUID> debugPlayers = ConcurrentHashMap.newKeySet();
     private final ClientViewTracker clientViews = new ClientViewTracker();
     private final InteractionVisibility interactions = new InteractionVisibility();
@@ -65,6 +66,7 @@ public final class AntiBase extends JavaPlugin {
         }
         viewers.clear();
         hiddenPlayers.clear();
+        tabRemovals.clear();
         debugPlayers.clear();
         clientViews.clear();
         interactions.clear();
@@ -112,6 +114,14 @@ public final class AntiBase extends JavaPlugin {
         return targets != null && targets.contains(targetId);
     }
 
+    /** Call right before our own hidePlayer when it will actually send the tab removal. */
+    void expectTabRemoval(UUID viewerId, UUID targetId) { tabRemovals.expect(viewerId, targetId); }
+
+    /** Called from packet threads. Returns true once per expected removal, so later removals pass through. */
+    boolean consumeTabRemoval(UUID viewerId, UUID targetId) { return tabRemovals.consume(viewerId, targetId); }
+
+    void cancelTabRemoval(UUID viewerId, UUID targetId) { tabRemovals.cancel(viewerId, targetId); }
+
     public boolean isDebugEnabled(UUID playerId) { return debugPlayers.contains(playerId); }
 
     public void setDebug(UUID playerId, boolean enabled) {
@@ -141,5 +151,6 @@ public final class AntiBase extends JavaPlugin {
         interactions.remove(uuid);
         hiddenPlayers.remove(uuid);
         hiddenPlayers.values().forEach(targets -> targets.remove(uuid));
+        tabRemovals.remove(uuid);
     }
 }

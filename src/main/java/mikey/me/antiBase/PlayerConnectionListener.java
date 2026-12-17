@@ -28,7 +28,7 @@ public final class PlayerConnectionListener implements Listener {
             if (plugin.isHidden(viewer.getUniqueId(), leaving.getUniqueId())) retainedTabEntries.add(viewer);
         }
         plugin.cleanupPlayer(leaving.getUniqueId());
-        // hidePlayer already killed normal tracking so clean up the tab entries manually
+        // Since hidePlayer already killed normal tracking, clean up the tab entries manually
         for (Player viewer : retainedTabEntries) {
             PacketEvents.getAPI().getPlayerManager().sendPacket(viewer,
                     new WrapperPlayServerPlayerInfoRemove(List.of(leaving.getUniqueId())));
@@ -49,7 +49,9 @@ public final class PlayerConnectionListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onRespawn(PlayerRespawnEvent event) {
-        plugin.getMovementListener().resetPlayer(event.getPlayer(), event.getRespawnLocation());
+        if (event.getRespawnLocation().getWorld() != null && event.getRespawnLocation().getWorld().equals(event.getPlayer().getWorld())) {
+            plugin.getMovementListener().moveWithinWorld(event.getPlayer(), event.getRespawnLocation());
+        } else plugin.getMovementListener().resetPlayer(event.getPlayer(), event.getRespawnLocation());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)

@@ -16,14 +16,16 @@ public final class BaseObfuscator {
     private final int terrainPadding;
     private final int maxScanBlocks;
     private final int airStateId;
+    private final int[] airStates;
     private final boolean connectedRendering;
     private final Set<String> blacklistedWorlds;
 
     public BaseObfuscator(FileConfiguration config, Logger logger) {
-        this(config, logger, SpigotConversionUtil.fromBukkitBlockData(Material.AIR.createBlockData()).getGlobalId());
+        this(config, logger, stateId(Material.AIR), stateId(Material.CAVE_AIR), stateId(Material.VOID_AIR));
     }
 
-    BaseObfuscator(FileConfiguration config, Logger logger, int airStateId) {
+    /** Extra air states are the other air variants, which the client renders the same. */
+    BaseObfuscator(FileConfiguration config, Logger logger, int airStateId, int... otherAirStates) {
         hideBelowY = bounded(config, logger, "hide-below-y", 0, -2032, 2032);
         String mode = config.getString("render-mode", "connected");
         connectedRendering = !"line-of-sight".equalsIgnoreCase(mode);
@@ -44,6 +46,13 @@ public final class BaseObfuscator {
             logger.info("replacement-block is obsolete and ignored. Hidden blocks now use AIR to avoid fake solid blocks.");
         }
         this.airStateId = airStateId;
+        airStates = new int[otherAirStates.length + 1];
+        airStates[0] = airStateId;
+        System.arraycopy(otherAirStates, 0, airStates, 1, otherAirStates.length);
+    }
+
+    private static int stateId(Material material) {
+        return SpigotConversionUtil.fromBukkitBlockData(material.createBlockData()).getGlobalId();
     }
 
     private static int bounded(FileConfiguration config, Logger logger, String key, int fallback, int min, int max) {
@@ -54,6 +63,12 @@ public final class BaseObfuscator {
     }
 
     public int getAirStateId() { return airStateId; }
+
+    /** Returns true for any air variant, since a masked block and real air look the same to the client. */
+    public boolean isAir(int stateId) {
+        for (int air : airStates) if (air == stateId) return true;
+        return false;
+    }
     public boolean usesConnectedRendering() { return connectedRendering; }
     public int getHideBelowY() { return hideBelowY; }
     public int getMaxRaySteps() { return maxRaySteps; }

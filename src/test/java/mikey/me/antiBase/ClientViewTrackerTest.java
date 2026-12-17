@@ -42,7 +42,7 @@ class ClientViewTrackerTest {
         old.unload(0, 0);
         assertFalse(old.isKnownMasked(1, -8, 1));
         tracker.reset(player, newWorld);
-        old.chunkSent(0, 0, new LongHashSet(0)); // late callback from the old connection
+        old.chunkSent(0, 0, new LongHashSet(0)); // Late callback from the old connection
         assertNull(tracker.get(player, oldWorld));
         assertFalse(old.isKnownMasked(1, -8, 1));
         assertFalse(tracker.get(player, newWorld).isKnownMasked(1, -8, 1));

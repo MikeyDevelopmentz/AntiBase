@@ -4,7 +4,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** what we actually sent each connection. if unknown, never assume its masked */
+/** Tracks what was actually sent on each connection. Unknown state must never be assumed masked. */
 final class ClientViewTracker {
     private final Map<UUID, View> viewers = new ConcurrentHashMap<>();
 
@@ -43,6 +43,12 @@ final class ClientViewTracker {
             ChunkKnowledge chunk = chunks.get(Coordinates.chunk(x >> 4, z >> 4));
             return active && chunk != null && (chunk.complete || chunk.masked.contains(Coordinates.block(x, y, z)))
                     && !chunk.real.contains(Coordinates.block(x, y, z));
+        }
+
+        /** Non-air blocks the client got with their real state in this chunk. */
+        void forEachReal(int cx, int cz, LongHashSet.LongConsumer consumer) {
+            ChunkKnowledge chunk = chunks.get(Coordinates.chunk(cx, cz));
+            if (active && chunk != null) chunk.real.forEach(consumer);
         }
 
         synchronized void chunkSent(int cx, int cz, LongHashSet real) {

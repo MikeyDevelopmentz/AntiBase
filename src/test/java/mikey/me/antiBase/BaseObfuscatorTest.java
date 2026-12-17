@@ -51,4 +51,14 @@ class BaseObfuscatorTest {
         assertEquals(200000, obfuscator.getMaxScanBlocks());
         assertEquals(0, obfuscator.getHideBelowY());
     }
+
+    @Test void everyAirVariantCountsAsAir() {
+        BaseObfuscator obfuscator = new BaseObfuscator(new YamlConfiguration(), mock(Logger.class), 0, 13, 14);
+        assertTrue(obfuscator.isAir(0));
+        assertTrue(obfuscator.isAir(13));
+        assertTrue(obfuscator.isAir(14));
+        assertFalse(obfuscator.isAir(1));
+        assertEquals(0, obfuscator.getAirStateId(), "hidden blocks still go out as plain AIR");
+        assertFalse(new BaseObfuscator(new YamlConfiguration(), mock(Logger.class), 0).isAir(13));
+    }
 }

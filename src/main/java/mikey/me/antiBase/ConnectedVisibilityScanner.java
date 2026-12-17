@@ -3,8 +3,11 @@ package mikey.me.antiBase;
 import it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 
-/** 6-connected scanline flood. opaque cells are a wall, never a door */
+/** Six-connected scanline flood. Opaque cells block the flood and never act as doors. */
 final class ConnectedVisibilityScanner {
+    // A full scan needs a few MB of cells, so keep one per worker thread instead of allocating per scan
+    private static final ThreadLocal<byte[]> CELLS = new ThreadLocal<>();
+
     record Window(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
         static Window around(double x, double y, double z, int minY, int maxY, int radius) {
             int padding = ((radius + 15) >> 4) << 4;
@@ -26,7 +29,7 @@ final class ConnectedVisibilityScanner {
         return work.finish();
     }
 
-    /** at tick end only grow the new space. a full worker scan finishes big openings */
+    /** At tick end only expands into new space, and a full worker scan finishes large openings. */
     static VisibilitySnapshot expandChanges(VisibilityScanner.BlockAccess source, double x, double y, double z,
                                             int minY, int maxY, int hideBelow, int radius,
                                             VisibilitySnapshot previous, LongHashSet changed, int maxReads) {
@@ -35,7 +38,7 @@ final class ConnectedVisibilityScanner {
         Work work = new Work(source, Window.around(x, y, z, minY, maxY, radius), hideBelow, previous, maxReads);
         changed.forEach(key -> {
             int bx = Coordinates.blockX(key), by = Coordinates.blockY(key), bz = Coordinates.blockZ(key);
-            // a blast in a sealed room doesnt magically count as connected
+            // A blast in a sealed room must not count as connected
             if (!previous.isConnected(bx, by, bz) && !previous.isConnected(bx - 1, by, bz)
                     && !previous.isConnected(bx + 1, by, bz) && !previous.isConnected(bx, by - 1, bz)
                     && !previous.isConnected(bx, by + 1, bz) && !previous.isConnected(bx, by, bz - 1)
@@ -43,7 +46,7 @@ final class ConnectedVisibilityScanner {
             int type = work.at(bx, by, bz);
             if (type != 2 && type != 3 && type != 5) return;
             work.offer(bx, by, bz);
-            // the blast can also remove previously connected transparent cells
+            // The blast can also remove previously connected transparent cells
             if (previous.isConnected(bx, by, bz)) {
                 work.offer(bx - 1, by, bz); work.offer(bx + 1, by, bz);
                 work.offer(bx, by - 1, bz); work.offer(bx, by + 1, bz);
@@ -79,8 +82,17 @@ final class ConnectedVisibilityScanner {
             this.source = source; this.window = window; this.hideBelow = hideBelow;
             this.previous = previous; this.maxReads = maxReads;
             width = window.maxX - window.minX; depth = window.maxZ - window.minZ; layer = width * depth;
-            cells = maxReads == Integer.MAX_VALUE ? new byte[layer * (window.maxY - window.minY)] : null;
+            cells = maxReads == Integer.MAX_VALUE ? reusableCells(layer * (window.maxY - window.minY)) : null;
             sparse = cells == null ? new Long2ObjectOpenHashMap<>() : null;
+        }
+
+        private static byte[] reusableCells(int size) {
+            byte[] cells = CELLS.get();
+            if (cells == null || cells.length < size) {
+                cells = new byte[size];
+                CELLS.set(cells);
+            } else java.util.Arrays.fill(cells, 0, size, (byte) 0);
+            return cells;
         }
 
         int index(int x, int y, int z) { return (y - window.minY) * layer + (z - window.minZ) * width + x - window.minX; }
@@ -110,7 +122,7 @@ final class ConnectedVisibilityScanner {
             reads++;
             int block = source.blockAt(x, y, z);
             type = block < 0 ? 4 : block == 1 ? 1 : block == 0 ? 2 : 3;
-            // surface checks still read the committed world even for already known cells
+            // Mark terrain from the committed world even for cells the previous snapshot connected
             if (type == 1 || type == 3) {
                 if (y < hideBelow) terrain.add(x, y, z);
             }
@@ -134,7 +146,7 @@ final class ConnectedVisibilityScanner {
         boolean open(int type) { return type == 2 || type == 3; }
         void mark(int x, int y, int z) {
             cache(x, y, z, 5);
-            // keep connected AIR above the cutoff too, paths can leave and re-enter
+            // Keep connected AIR above the cutoff too, since paths can leave and re-enter
             connected.add(x, y, z);
         }
 

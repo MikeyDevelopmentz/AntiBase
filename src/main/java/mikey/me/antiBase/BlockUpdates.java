@@ -19,7 +19,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-/** per viewer block deltas, server thread only. real state gets resolved at send time */
+/** Per-viewer block deltas, never touched from packet threads. Real state is resolved at send time. */
 final class BlockUpdates {
     private final AntiBase plugin;
     private final BaseObfuscator obfuscator;
@@ -41,7 +41,7 @@ final class BlockUpdates {
     void remove(UUID player) { pending.remove(player); }
     void clear() { pending.clear(); }
 
-    /** round robin players, nearest sections first. separate global + per player caps */
+    /** Round robin across players, nearest sections first, with separate global and per-player caps. */
     void flush(int totalBudget, int playerBudget) {
         int players = pending.size();
         while (players-- > 0 && totalBudget > 0 && !pending.isEmpty()) {
@@ -68,7 +68,7 @@ final class BlockUpdates {
             }
             updates.size -= batch.size();
             totalBudget -= batch.size();
-            // sendNow reads chunks so it has to run on the players region
+            // Calling sendNow reads chunks, so it has to run on the player's region
             if (plugin.getServer().isOwnedByCurrentRegion(player)) sendNow(player, batch);
             else player.getScheduler().run(plugin, task -> sendNow(player, batch), null);
             if (plugin.diagnostics().accepts(id)) plugin.diagnostics().sample(id,
@@ -78,7 +78,7 @@ final class BlockUpdates {
         }
     }
 
-    /** urgent corrections go through this too, even for blocks already shown */
+    /** Urgent corrections go through this too, even for blocks already shown. */
     void sendNow(Player player, LongHashSet blocks) {
         UUID id = player.getUniqueId();
         World world = player.getWorld();
@@ -96,8 +96,8 @@ final class BlockUpdates {
                     || !world.isChunkLoaded(cx, cz)) return;
             boolean visible = !plugin.isObfuscationEnabled() || !state.shouldHide(x, y, z, obfuscator.getHideBelowY())
                     || plugin.interactions().allows(id, state.worldId(), x, y, z);
-            // dont skip reveals based on after-send tracking. an earlier AIR clear can still
-            // be sitting in the connection queue, packet order has to survive
+            // Do not skip reveals based on after-send tracking, since an earlier AIR clear can
+            // still be sitting in the connection queue and packet order has to survive
             Position position = Position.block(x, y, z);
             if (visible) {
                 Chunk chunk = chunks.computeIfAbsent(Coordinates.chunk(cx, cz), ignored -> world.getChunkAt(cx, cz));
@@ -110,10 +110,12 @@ final class BlockUpdates {
         });
         if (changes.isEmpty()) return;
         player.sendMultiBlockChange(changes);
-        // keep sign/chest/etc metadata without resending the whole chunk to everyone
-        for (Chunk chunk : chunks.values()) for (BlockState tile : chunk.getTileEntities(false)) {
-            if (tile instanceof TileState tileState && revealed.contains(Coordinates.block(tile.getX(), tile.getY(), tile.getZ()))) {
-                player.sendBlockUpdate(tile.getLocation(), tileState);
+        // Keep sign and chest metadata without resending the whole chunk to everyone
+        // The filter runs before Paper builds a state, so a storage room costs no state per chest
+        for (Chunk chunk : chunks.values()) {
+            for (BlockState tile : chunk.getTileEntities(block -> revealed.contains(
+                    Coordinates.block(block.getX(), block.getY(), block.getZ())), false)) {
+                if (tile instanceof TileState tileState) player.sendBlockUpdate(tile.getLocation(), tileState);
             }
         }
         plugin.diagnostics().count(id, ConsoleDebug.Metric.DELTA_BLOCKS, changes.size());

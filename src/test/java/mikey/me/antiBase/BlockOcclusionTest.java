@@ -33,8 +33,7 @@ class BlockOcclusionTest {
         }
     }
     static Stream<Shape> shapes() {
-        // canOcclude=true on partial shapes on purpose: the old impl trusted that flag
-        // and stopped there. these face profiles model gaps, not live paper states
+        // Partial shapes have canOcclude=true on purpose: these face profiles model gaps, not live Paper states
         return Stream.of(
                 new Shape("stone cube", Material.STONE, true, FULL, 1),
                 new Shape("deepslate cube", Material.DEEPSLATE, true, FULL, 1),

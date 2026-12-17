@@ -3,10 +3,10 @@ package mikey.me.antiBase;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
 
-/** find far surfaces first, then fill exposed neighbours with sight checks */
+/** Finds far surfaces first, then fills exposed neighbours with sight checks. */
 final class VisibilityScanner {
     private static final int[][] NEIGHBORS = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-    // eighth step probes catch narrow cave entrances the quarter step grid missed
+    // Eighth-step probes catch narrow cave entrances the quarter-step grid missed
     private static final double[] DIRECTIONS = {0, -1, 1, -0.5, 0.5, -0.25, 0.25, -0.75, 0.75,
             -0.125, 0.125, -0.375, 0.375, -0.625, 0.625, -0.875, 0.875};
     private static final double[][] FACE_SAMPLES = {
@@ -17,7 +17,7 @@ final class VisibilityScanner {
 
     @FunctionalInterface
     interface BlockAccess {
-        /** -1 missing 0 air 1 opaque 2 see through non air (glass, water, partials) */
+        /** Returns -1 missing, 0 air, 1 opaque, 2 see-through non-air (glass, water, partials). */
         int blockAt(int x, int y, int z);
     }
 
@@ -38,14 +38,14 @@ final class VisibilityScanner {
         Work work = new Work(blocks, eyeX, eyeY, eyeZ, minY, maxY, hideBelow, radius, budget, rayBudget);
         changed.forEach(key -> {
             if (work.rays.exhausted()) return;
-            // leave budget for filling the surfaces the first rays found
+            // Leave budget for filling the surfaces the first rays found
             if (work.rays.remainingSteps() <= rayBudget / 2) { work.limited = true; return; }
             int x = Coordinates.blockX(key), y = Coordinates.blockY(key), z = Coordinates.blockZ(key);
             double dx = x + 0.5 - eyeX, dy = y + 0.5 - eyeY, dz = z + 0.5 - eyeZ;
             double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
             if (distance > radius) return;
-            // keep going through the edited cell, a blast can open onto a far wall.
-            // the committed world still stops the ray if nothing got removed
+            // Keep going through the edited cell, since a blast can open onto a far wall
+            // The committed world still stops the ray if nothing got removed
             if (distance > 1.0e-9) work.probe(dx * radius / distance, dy * radius / distance, dz * radius / distance);
             else for (int[] offset : NEIGHBORS) work.probe(offset[0] * radius, offset[1] * radius, offset[2] * radius);
             for (int[] offset : NEIGHBORS) work.offer(x + offset[0], y + offset[1], z + offset[2]);
@@ -90,8 +90,8 @@ final class VisibilityScanner {
 
         VisibilitySnapshot run() {
             offer(VoxelRayTracer.floor(eyeX), VoxelRayTracer.floor(eyeY), VoxelRayTracer.floor(eyeZ));
-            // long rays hit cave walls without flood filling all the empty air.
-            // interleave the 6 directions so a small budget doesnt die in one hemisphere
+            // Long rays hit cave walls without flood filling all the empty air
+            // Interleave the 6 directions so a small budget does not die in one hemisphere
             for (double a : DIRECTIONS) for (double b : DIRECTIONS) {
                 if (rays.exhausted()) break;
                 double length = radius / Math.sqrt(1 + a * a + b * b);
@@ -113,12 +113,12 @@ final class VisibilityScanner {
                 if (!visible.contains(x, y, z)) revealCandidate(rays, x, y, z);
                 if (!visible.contains(x, y, z)) continue;
                 if (type > 0) {
-                    // diagonals too, fills stair stepped cave walls
+                    // Diagonals too, filling stair-stepped cave walls
                     for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) {
                         if (dx != 0 || dy != 0 || dz != 0) offer(x + dx, y + dy, z + dz);
                     }
                 } else {
-                    // dense coverage near the eye keeps narrow gaps + partials stable
+                    // Dense coverage near the eye keeps narrow gaps and partials stable
                     for (int[] offset : NEIGHBORS) offer(x + offset[0], y + offset[1], z + offset[2]);
                 }
             }

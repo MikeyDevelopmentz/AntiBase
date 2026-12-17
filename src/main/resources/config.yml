@@ -17,6 +17,7 @@ terrain-padding: 2
 
 # hidden blocks in initial chunks are sent as AIR, updates for already hidden blocks
 # get suppressed afterwards. old replacement-block setting is ignored, even if its STONE.
+
 # periodic console summaries. /antibase debug on [player] = live capture.
 console-debug: false
 

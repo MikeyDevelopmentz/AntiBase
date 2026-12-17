@@ -7,16 +7,17 @@ import java.util.UUID;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.logging.Logger;
 
-/** capped diagnostics. packet threads queue samples, only the server thread writes logs */
+/** Capped diagnostics. Packet threads only queue samples and only the server thread writes logs. */
 final class ConsoleDebug {
     enum Metric { CHUNKS, MASKED_BLOCKS, SUPPRESSED_UPDATES, AIR_CLEARS, REAL_UPDATES,
         INTERACTION_CORRECTIONS, METADATA_DROPPED, MINING, LOCAL_SCANS, SCANS, STALE_SCANS, BUDGET_LIMITS, DELTA_BLOCKS,
-        EXPLOSION_BATCHES, PHYSICS_BATCHES, CLIENT_CHUNKS, ENTITY_HIDES, ENTITY_SHOWS, ENTITY_TELEPORTS }
+        EXPLOSION_BATCHES, PHYSICS_BATCHES, CLIENT_CHUNKS, ENTITY_HIDES, ENTITY_SHOWS, ENTITY_TELEPORTS,
+        BLOCK_EVENTS_DROPPED }
     private static final int SAMPLE_LIMIT = 20;
     private volatile Session active;
 
     void configure(boolean enabled, UUID filter, String target) {
-        // swap sessions so concurrent packet writes dont leak into the new capture
+        // Swap sessions so concurrent packet writes do not leak into the new capture
         active = enabled ? new Session(filter, target) : null;
     }
 

@@ -10,7 +10,7 @@ import java.util.*;
 import java.util.List;
 import java.util.zip.GZIPOutputStream;
 
-/** integration sim of the real scanner vs an independent geometric oracle */
+/** Integration simulation of the real scanner against an independent geometric oracle. */
 public final class CaveSimulation {
     private static final int RAYS=4096;
     private static final double GOLDEN_ANGLE=Math.PI*(3-Math.sqrt(5));
@@ -46,7 +46,7 @@ public final class CaveSimulation {
     void run() throws Exception {
         Files.createDirectories(output);
         writeSchematic(output.resolve("cave-map.schem"));
-        // warm up the same core code before recording the route
+        // Warm up the same core code before recording the route
         for(int i=0;i<6;i++) full(map.route.get(i));
         VisibilitySnapshot previous=VisibilitySnapshot.EMPTY;
         for(int i=0;i<map.route.size();i++) {
@@ -240,7 +240,7 @@ public final class CaveSimulation {
         }
     }
 
-    /** independent reference. computes the exit plane of every box it walks, no scanner helpers */
+    /** Independent reference that computes the exit plane of every box it walks, without scanner helpers. */
     int[] reference(CaveSimulationMap.Eye eye,double dx,double dy,double dz,Set<Long> seen) {
         double t=0;
         int[] last=null;
@@ -323,7 +323,7 @@ public final class CaveSimulation {
         g.setColor(Color.WHITE);g.setFont(new Font("SansSerif",Font.BOLD,20));
         g.drawString(old==null?"Independent reference":"Before / eye-ray rendering",16,31);
         g.drawString(old==null?"AntiBase / missing surfaces in pink":"After / connected cave flood",width*scale+32,31);
-        // a 360 view shows all directions, not just the current camera
+        // A 360 view shows all directions, not just the current camera
         for(int py=0;py<height;py++) for(int px=0;px<width;px++) {
             double pitch=(.5-(py+.5)/height)*Math.PI,yaw=(px+.5)/width*Math.PI*2;
             double dx=Math.cos(pitch)*Math.cos(yaw),dy=Math.sin(pitch),dz=Math.cos(pitch)*Math.sin(yaw);
@@ -356,7 +356,7 @@ public final class CaveSimulation {
             tag(out,11,"Offset");out.writeInt(3);out.writeInt(-96);out.writeInt(-64);out.writeInt(-96);
             integer(out,"PaletteMax",CaveSimulationMap.PALETTE.length);
             tag(out,10,"Palette");for(int i=0;i<CaveSimulationMap.PALETTE.length;i++) integer(out,CaveSimulationMap.PALETTE[i],i);out.writeByte(0);
-            tag(out,7,"BlockData");out.writeInt(map.cells.length);out.write(map.cells); // all 8 palette indices fit a one byte varint
+            tag(out,7,"BlockData");out.writeInt(map.cells.length);out.write(map.cells); // All 8 palette indices fit in a one-byte varint
             tag(out,9,"BlockEntities");out.writeByte(10);out.writeInt(0);
             tag(out,10,"Metadata");tag(out,8,"Name");out.writeUTF("AntiBase deterministic cave simulation");out.writeByte(0);
             out.writeByte(0);

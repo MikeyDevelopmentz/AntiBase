@@ -2,7 +2,7 @@ package mikey.me.antiBase;
 
 import java.util.UUID;
 
-/** everything the packet threads need, snapshotted on the server thread in one go */
+/** Everything the packet threads need, snapshotted on the server thread in one go. */
 record ViewerState(UUID worldId, int minHeight, boolean protectedWorld,
                    double x, double y, double z, VisibilitySnapshot visibility) {
     ViewerState withVisibility(VisibilitySnapshot next) {

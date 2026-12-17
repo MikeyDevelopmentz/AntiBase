@@ -159,7 +159,7 @@ class VisibilityScannerTest {
             assertTrue(y >= -64 && y < 320);
             return 0;
         }, 0.5, -7.5, 0.5, -64, 320, 0, 32, 1000, 2000);
-        // both candidate classification and ray walking have hard caps
+        // Both candidate classification and ray walking have hard caps
         assertTrue(reads.get() <= 3000);
         assertTrue(result.blockCount() <= 2000);
         assertFalse(result.isBlockVisible(33, -8, 0), "rays shouldnt go past their reach");

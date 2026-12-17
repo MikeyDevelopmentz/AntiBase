@@ -2,7 +2,7 @@ package mikey.me.antiBase;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 
-/** immutable 4096 bit section maps. lookups need no locks or boxed coords */
+/** Immutable 4096-bit section maps with lock-free lookups and no boxed coordinates. */
 final class SectionBits {
     static final SectionBits EMPTY = new Builder().build();
     private final Long2ObjectOpenHashMap<long[]> sections;
@@ -16,6 +16,18 @@ final class SectionBits {
     int size() { return size; }
     int sectionCount() { return sections.size(); }
     boolean containsSection(int x, int y, int z) { return sections.containsKey(Coordinates.section(x, y, z)); }
+
+    /** Raw read-only bits of one section in section coordinates, or null if empty. */
+    long[] section(int x, int y, int z) { return sections.get(Coordinates.section(x, y, z)); }
+
+    /** Emits every set block in the given sections of one chunk column, bottom to top. */
+    void forEachInColumn(int chunkX, int chunkZ, int minSection, int maxSection, LongHashSet.LongConsumer consumer) {
+        for (int y = minSection; y <= maxSection; y++) {
+            long key = Coordinates.section(chunkX, y, chunkZ);
+            long[] bits = sections.get(key);
+            if (bits != null) for (int word = 0; word < 64; word++) emit(key, word, bits[word], consumer);
+        }
+    }
 
     boolean contains(int x, int y, int z) {
         long[] bits = sections.get(Coordinates.section(x >> 4, y >> 4, z >> 4));
@@ -59,7 +71,7 @@ final class SectionBits {
             long[] right = entry.getValue(), left = sections.get(entry.getLongKey());
             if (left == right) continue;
             if (left == null) {
-                merged.put(entry.getLongKey(), right); // arrays are immutable, sharing is fine
+                merged.put(entry.getLongKey(), right); // Arrays are immutable, sharing is fine
                 for (long word : right) count += Long.bitCount(word);
                 continue;
             }
@@ -88,7 +100,7 @@ final class SectionBits {
 
     private static int index(int x, int y, int z) { return ((y & 15) << 8) | ((z & 15) << 4) | (x & 15); }
 
-    /** one scan only, ownership moves once at build() */
+    /** Single-scan builder. Ownership moves to the snapshot once at build(). */
     static final class Builder {
         private Long2ObjectOpenHashMap<long[]> sections = new Long2ObjectOpenHashMap<>();
         private int size;

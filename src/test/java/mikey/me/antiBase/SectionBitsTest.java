@@ -68,4 +68,16 @@ class SectionBitsTest {
         assertTrue(bits.containsSection(-1, -4, -1));
         assertEquals(3, bits.sectionCount());
     }
+
+    @Test
+    void columnWalkOnlyReadsThatColumn() {
+        SectionBits.Builder builder = new SectionBits.Builder();
+        builder.add(3, -60, 4);    // Chunk 0,0 section -4
+        builder.add(15, -1, 15);   // Chunk 0,0 section -1
+        builder.add(16, -1, 0);    // Chunk 1,0
+        builder.add(0, 20, 0);     // Chunk 0,0 but above the walked range
+        Set<Long> seen = new HashSet<>();
+        builder.build().forEachInColumn(0, 0, -4, -1, seen::add);
+        assertEquals(Set.of(Coordinates.block(3, -60, 4), Coordinates.block(15, -1, 15)), seen);
+    }
 }

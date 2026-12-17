@@ -46,6 +46,7 @@ class MovementListenerTest {
     private UUID viewerId;
     private BaseObfuscator obfuscator;
     private Runnable tick;
+    private Boolean othersHide; // What Bukkit says about other plugins hiding, with null meaning unreadable
 
     @BeforeEach
     void setUp() {
@@ -62,7 +63,7 @@ class MovementListenerTest {
             tick = () -> task.accept(null);
             return mock(ScheduledTask.class);
         });
-        // plain paper, test thread owns everything
+        // Plain Paper: the test thread owns everything
         when(server.isOwnedByCurrentRegion(any(Entity.class))).thenReturn(true);
         when(server.isOwnedByCurrentRegion(any(World.class), anyInt(), anyInt())).thenReturn(true);
         when(plugin.isObfuscationEnabled()).thenReturn(true);
@@ -71,6 +72,10 @@ class MovementListenerTest {
         when(obfuscator.getMaxScanBlocks()).thenReturn(1000);
         when(obfuscator.getMaxRaySteps()).thenReturn(10000);
         listener = new MovementListener(plugin, obfuscator);
+        listener.hideOwners = new HideOwners(plugin, null) {
+            @Override
+            Boolean hiddenByOthers(Player viewer, Player target) { return othersHide; }
+        };
         world = mock(World.class);
         UUID worldId = UUID.randomUUID();
         when(world.getUID()).thenReturn(worldId);
@@ -160,7 +165,7 @@ class MovementListenerTest {
     @Test
     void fullScanStartsNextTick() {
         Scene scene = prepareScene();
-        tick.run(); // old scan window would be shut for four ticks now
+        tick.run();
         listener.updateVisibility(viewer);
         tick.run();
         verify(scene.chunk).getChunkSnapshot(false, false, false);
@@ -172,8 +177,8 @@ class MovementListenerTest {
         Scene scene = prepareScene();
         trackVisibility(viewerId);
         when(world.getPlayers()).thenReturn(List.of(viewer));
-        // paper grabs immutable snapshots. dont restub a mock the worker is reading:
-        // concurrent mockito stubbing can attach the post blast answer to the wrong call
+        // Paper grabs immutable snapshots, so do not restub a mock the worker is reading
+        // Concurrent Mockito stubbing can attach the post-blast answer to the wrong call
         ChunkSnapshot beforeBlast = mock(ChunkSnapshot.class);
         when(beforeBlast.getBlockData(anyInt(), anyInt(), anyInt())).thenAnswer(call ->
                 (int) call.getArgument(1) == -8 && (int) call.getArgument(2) == 0
@@ -196,7 +201,7 @@ class MovementListenerTest {
         assertTrue(listener.queueStatus().contains("running=1"));
         assertTrue(listener.queueStatus().contains("explosions=1"));
         verify(viewer, never()).sendMultiBlockChange(anyMap());
-        // paper applies the blast after the event, the refresh has to read that committed state
+        // Paper applies the blast after the event, so the refresh has to read that committed state
         when(scene.snapshot.getBlockData(12, -8, 0)).thenReturn(scene.air);
         listener.onTickEnd(mock(ServerTickEndEvent.class));
         ArgumentCaptor<Map<Position, BlockData>> updates = ArgumentCaptor.forClass(Map.class);
@@ -204,12 +209,12 @@ class MovementListenerTest {
         assertSame(scene.air, updates.getValue().get(Position.block(12, -8, 0)));
         assertSame(scene.solid, updates.getValue().get(Position.block(13, -8, 0)));
         assertFalse(updates.getValue().containsKey(Position.block(14, -8, 0)));
-        verify(scene.chunk, times(2)).getChunkSnapshot(false, false, false); // fresh after the schedulers pre blast capture
+        verify(scene.chunk, times(2)).getChunkSnapshot(false, false, false); // Fresh after the scheduler's pre-blast capture
         verify(world, never()).refreshChunk(anyInt(), anyInt());
         assertTrue(listener.queueStatus().contains("explosions=0"));
         assertTrue(listener.queueStatus().contains("running=1"));
         listener.onTickEnd(mock(ServerTickEndEvent.class));
-        verify(viewer).sendMultiBlockChange(anyMap()); // drained batch doesnt repeat
+        verify(viewer).sendMultiBlockChange(anyMap()); // Drained batch does not repeat
     }
 
     @Test
@@ -290,7 +295,7 @@ class MovementListenerTest {
         when(event.isCancelled()).thenReturn(false);
         mining.onExplode(event);
         when(scene.snapshot.getBlockData(1, -8, 0)).thenReturn(scene.air);
-        // soft budget can defer the second observer, let the next end of tick pass run
+        // Soft budget can defer the second observer, so let the next end-of-tick pass run
         listener.onTickEnd(mock(ServerTickEndEvent.class));
         listener.onTickEnd(mock(ServerTickEndEvent.class));
         ArgumentCaptor<Map<Position, BlockData>> updates = ArgumentCaptor.forClass(Map.class);
@@ -314,7 +319,7 @@ class MovementListenerTest {
         verify(viewer, atLeastOnce()).sendMultiBlockChange(updates.capture());
         assertEquals(1, updates.getAllValues().stream()
                 .filter(batch -> batch.get(Position.block(12, -8, 0)) == scene.solid).count());
-        verify(plugin, never()).setVisibility(any(), any()); // retry needs no new full result
+        verify(plugin, never()).setVisibility(any(), any()); // Retry needs no new full result
         verify(scene.chunk).getChunkSnapshot(false, false, false);
     }
 
@@ -432,7 +437,7 @@ class MovementListenerTest {
         when(plugin.getViewerState(viewerId)).thenReturn(initial);
         trackVisibility(viewerId);
         when(world.getPlayers()).thenReturn(List.of(viewer));
-        // close x=5 before capture. keep that immutable pre blast capture held on the worker
+        // Close x=5 before capture, keeping that immutable pre-blast capture held on the worker
         CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
         ChunkSnapshot captured = mock(ChunkSnapshot.class);
         when(captured.getBlockData(anyInt(),anyInt(),anyInt())).thenAnswer(call -> {
@@ -518,8 +523,8 @@ class MovementListenerTest {
         ArgumentCaptor<Map<Position, BlockData>> updates = ArgumentCaptor.forClass(Map.class);
         verify(viewer).sendMultiBlockChange(updates.capture());
         assertSame(scene.solid, updates.getValue().get(Position.block(1, -8, 0)));
-        verify(plugin, never()).setVisibility(any(), any()); // background result not published yet
-        verify(scene.chunk).getChunkSnapshot(false, false, false); // local + full scans share one capture
+        verify(plugin, never()).setVisibility(any(), any()); // Background result is not published yet
+        verify(scene.chunk).getChunkSnapshot(false, false, false); // Local and full scans share one capture
         verify(world, never()).refreshChunk(anyInt(), anyInt());
         assertTrue(listener.queueStatus().contains("running=1"));
     }
@@ -537,7 +542,7 @@ class MovementListenerTest {
         ChunkSnapshot snapshot = mock(ChunkSnapshot.class);
         when(world.getChunkAt(0, 0)).thenReturn(chunk);
         when(chunk.getChunkSnapshot(false, false, false)).thenReturn(snapshot);
-        when(chunk.getTileEntities(false)).thenReturn(new org.bukkit.block.BlockState[0]);
+        when(chunk.getTileEntities(any(java.util.function.Predicate.class), eq(false))).thenReturn(List.of());
         when(chunk.getBlock(anyInt(), anyInt(), anyInt())).thenAnswer(call -> {
             Block live = mock(Block.class);
             BlockData data = snapshot.getBlockData(call.getArgument(0), call.getArgument(1), call.getArgument(2));
@@ -590,12 +595,12 @@ class MovementListenerTest {
         for (int y=-7; y<=-5; y++) {
             EntityChangeBlockEvent departure = new EntityChangeBlockEvent(mock(FallingBlock.class), physicsBlock(1,y,0),scene.air);
             entities.onFallingBlockChange(departure);
-            removed.add(Coordinates.block(1,y,0)); // commit after the event like paper does
+            removed.add(Coordinates.block(1,y,0)); // Commit after the event like Paper does
         }
         verify(viewer,never()).sendMultiBlockChange(anyMap());
         assertTrue(listener.queueStatus().contains("physics=2"), "one batch per observer");
         listener.onTickEnd(mock(ServerTickEndEvent.class));
-        listener.onTickEnd(mock(ServerTickEndEvent.class)); // soft budget can defer the second observer
+        listener.onTickEnd(mock(ServerTickEndEvent.class)); // Soft budget can defer the second observer
         ArgumentCaptor<Map<Position,BlockData>> updates = ArgumentCaptor.forClass(Map.class);
         verify(viewer).sendMultiBlockChange(updates.capture());
         for (int y=-7; y<=-5; y++) assertSame(scene.air,updates.getValue().get(Position.block(1,y,0)));
@@ -758,14 +763,14 @@ class MovementListenerTest {
         Scene scene = prepareScene();
         org.bukkit.entity.Enderman enderman = entity(org.bukkit.entity.Enderman.class,4.0,2.9);
         org.bukkit.entity.Minecart cart = entity(org.bukkit.entity.Minecart.class,4.0,.7);
-        // start hidden, then move the terrain result onto the targets actual cells
+        // Start hidden, then move the terrain result onto the target's actual cells
         listener.updateEntityForViewer(viewer,enderman);
         listener.updateEntityForViewer(viewer,cart);
         showTerrainAt(4,-8,0);
         when(scene.snapshot.getBlockData(anyInt(),anyInt(),anyInt())).thenAnswer(call ->
                 (int)call.getArgument(0) == 3 && (int)call.getArgument(1) <= -7 ? scene.solid : scene.air);
         listener.updateEntityForViewer(viewer,enderman);
-        verify(viewer).showEntity(plugin,enderman); // the head actually pokes above the two block wall
+        verify(viewer).showEntity(plugin,enderman); // The head actually pokes above the two-block wall
         listener.updateEntityForViewer(viewer,cart);
         verify(viewer,never()).showEntity(plugin,cart);
     }
@@ -834,7 +839,7 @@ class MovementListenerTest {
         var event = new io.papermc.paper.event.player.PlayerTrackEntityEvent(viewer,target);
         new EntityListener(plugin,obfuscator).onTrack(event);
         assertTrue(event.isCancelled());
-        verify(viewer,never()).hideEntity(any(),any()); // no tracker changes from inside its own callback
+        verify(viewer,never()).hideEntity(any(),any()); // No tracker changes from inside its own callback
         showTerrainAt(4,-8,0);
         when(scene.snapshot.getBlockData(anyInt(),anyInt(),anyInt())).thenReturn(scene.air);
         listener.onTickEnd(mock(ServerTickEndEvent.class));
@@ -916,7 +921,7 @@ class MovementListenerTest {
         new MiningListener(plugin, obfuscator).onBreak(event);
         assertTrue(plugin.interactions().isPinned(viewerId, world.getUID(), 1, -8, 0));
         verify(viewer, never()).sendMultiBlockChange(anyMap());
-        // apply the servers result AFTER the event like paper does
+        // Apply the server's result after the event like Paper does
         BlockData committed = cancelled ? scene.solid : scene.air;
         when(scene.snapshot.getBlockData(1, -8, 0)).thenReturn(committed);
         tick.run();
@@ -934,5 +939,393 @@ class MovementListenerTest {
         when(block.getZ()).thenReturn(0);
         when(block.getLocation()).thenReturn(new Location(world, 1, -8, 0));
         return block;
+    }
+
+
+    @Test
+    void placeSpamCannotStarveScans() throws Exception {
+        prepareScene();
+        trackVisibility(viewerId);
+        listener.updateVisibility(viewer);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (plugin.getViewerState(viewerId).visibility().blockCount() == 0 && System.nanoTime() < deadline) {
+            tick.run();
+            listener.invalidateVisibility(viewer); // Someone builds right next to them every tick
+            Thread.sleep(5);
+        }
+        assertTrue(plugin.getViewerState(viewerId).visibility().blockCount() > 0, "a scan has to land eventually");
+    }
+
+    @Test
+    void breakQueuesRescanButPlaceCancels() throws Exception {
+        Scene scene = prepareScene();
+        when(world.getPlayers()).thenReturn(List.of(viewer));
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        when(scene.snapshot.getBlockData(anyInt(), anyInt(), anyInt())).thenAnswer(call -> {
+            entered.countDown();
+            if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Snapshot not released");
+            return scene.solid;
+        });
+        try {
+            listener.updateVisibility(viewer);
+            tick.run();
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            MiningListener mining = new MiningListener(plugin, obfuscator);
+            mining.onBreak(new BlockBreakEvent(interactionBlock(), viewer));
+            assertTrue(listener.queueStatus().contains("running=1"), "opening space keeps the running scan");
+            assertTrue(listener.queueStatus().contains("queued=1"), "a fresh scan follows it");
+            mining.onPlace(new org.bukkit.event.block.BlockPlaceEvent(interactionBlock(), null, interactionBlock(), null, viewer, true,
+                    org.bukkit.inventory.EquipmentSlot.HAND));
+            assertTrue(listener.queueStatus().contains("running=0"), "a placed block can seal a room, kill the old scan");
+        } finally { release.countDown(); }
+    }
+
+    @Test
+    void shortTeleportKeepsViewAndSkipsChunkRefresh() {
+        Scene scene = prepareScene();
+        trackVisibility(viewerId);
+        List<Chunk> sent = new ArrayList<>();
+        for (int x = -2; x <= 2; x++) for (int z = -2; z <= 2; z++) {
+            Chunk chunk = mock(Chunk.class);
+            when(chunk.getX()).thenReturn(x);
+            when(chunk.getZ()).thenReturn(z);
+            when(world.isChunkLoaded(x, z)).thenReturn(true);
+            when(world.getChunkAt(x, z)).thenReturn(scene.chunk);
+            sent.add(chunk);
+        }
+        when(viewer.getSentChunks()).thenReturn(Set.copyOf(sent));
+        when(server.getWorld(world.getUID())).thenReturn(world);
+        plugin.interactions().pin(viewerId, world.getUID(), 1, -8, 0);
+        listener.onTeleport(new org.bukkit.event.player.PlayerTeleportEvent(viewer, viewer.getLocation(),
+                new Location(world, 4, -8, 0), org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.ENDER_PEARL));
+        assertFalse(plugin.interactions().allows(viewerId, world.getUID(), 1, -8, 0), "pins from the old spot expire");
+        assertTrue(listener.queueStatus().contains("urgent=1"), "local scan at the destination first");
+        for (int i = 0; i < 7; i++) tick.run();
+        verify(world, never()).refreshChunk(anyInt(), anyInt());
+        verify(plugin, never()).setVisibility(viewerId, VisibilitySnapshot.EMPTY);
+        verify(plugin).updatePosition(viewer, new Location(world, 4, -8, 0));
+    }
+
+    @Test
+    void sameWorldRespawnKeepsViewOtherWorldResets() {
+        prepareScene();
+        org.bukkit.event.player.PlayerRespawnEvent event = mock(org.bukkit.event.player.PlayerRespawnEvent.class);
+        when(event.getPlayer()).thenReturn(viewer);
+        when(event.getRespawnLocation()).thenReturn(new Location(world, 50, -8, 50));
+        PlayerConnectionListener connections = new PlayerConnectionListener(plugin);
+        connections.onRespawn(event);
+        verify(plugin, never()).setVisibility(any(), any());
+        verify(plugin).updatePosition(viewer, new Location(world, 50, -8, 50));
+        World other = mock(World.class);
+        when(other.getUID()).thenReturn(UUID.randomUUID());
+        when(event.getRespawnLocation()).thenReturn(new Location(other, 0, 64, 0));
+        connections.onRespawn(event);
+        verify(plugin).setVisibility(viewerId, VisibilitySnapshot.EMPTY);
+    }
+
+    @Test
+    void playersPastViewDistanceAreNotHidden() {
+        prepareScene();
+        when(viewer.getViewDistance()).thenReturn(10);
+        Player far = player(5000, -30, 5000), near = player(40, -8, 0);
+        when(world.getPlayers()).thenReturn(List.of(viewer, far, near));
+        when(viewer.getNearbyEntities(64, 64, 64)).thenReturn(List.of());
+        doReturn(List.of(viewer)).when(server).getOnlinePlayers();
+        tick.run(); // Tick 1 runs the entity pass
+        verify(viewer, never()).hidePlayer(plugin, far);
+        verify(plugin, never()).setHidden(viewerId, far.getUniqueId(), true);
+        verify(viewer).hidePlayer(plugin, near);
+        // Walking out of range shows them again, so canSee() works for msg/tpa/tab complete
+        when(near.getLocation()).thenReturn(new Location(world, 400, -8, 0));
+        listener.updateEntityForViewer(viewer, near);
+        verify(viewer).showPlayer(plugin, near);
+    }
+
+    @Test
+    void tabRemovalExpectedOnlyWhenHideReachesClient() {
+        Player shown = player(40, -8, 0), alreadyHidden = player(40, -8, 4);
+        when(viewer.canSee(shown)).thenReturn(true);
+        listener.updateEntityForViewer(viewer, shown);
+        InOrder order = inOrder(plugin, viewer);
+        order.verify(plugin).expectTabRemoval(viewerId, shown.getUniqueId());
+        order.verify(viewer).hidePlayer(plugin, shown);
+        listener.updateEntityForViewer(viewer, alreadyHidden); // A vanish plugin got there first
+        verify(viewer).hidePlayer(plugin, alreadyHidden);
+        verify(plugin, never()).expectTabRemoval(viewerId, alreadyHidden.getUniqueId());
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void vanishedTargetLosesTabEntry() {
+        // Bukkit's hide state is unreadable here, so the vanish metadata flag decides
+        com.github.retrooper.packetevents.manager.player.PlayerManager packets = mockPacketEvents();
+        try {
+            Player target = player(40, -8, 0);
+            when(viewer.canSee(target)).thenReturn(true);
+            listener.updateEntityForViewer(viewer, target);
+            verify(packets, never()).sendPacket(any(), any(com.github.retrooper.packetevents.wrapper.PacketWrapper.class));
+            org.bukkit.metadata.MetadataValue vanished = mock(org.bukkit.metadata.MetadataValue.class);
+            when(vanished.asBoolean()).thenReturn(true);
+            when(target.getMetadata("vanished")).thenReturn(List.of(vanished));
+            listener.updateEntityForViewer(viewer, target);
+            listener.updateEntityForViewer(viewer, target);
+            ArgumentCaptor<com.github.retrooper.packetevents.wrapper.PacketWrapper<?>> sent =
+                    ArgumentCaptor.forClass(com.github.retrooper.packetevents.wrapper.PacketWrapper.class);
+            verify(packets, times(1)).sendPacket(eq(viewer), sent.capture());
+            assertEquals(List.of(target.getUniqueId()),
+                    ((com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoRemove) sent.getValue()).getProfileIds());
+        } finally {
+            com.github.retrooper.packetevents.PacketEvents.setAPI(null);
+        }
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void staffWhoSeeVanishedKeepTheTabEntry() {
+        com.github.retrooper.packetevents.manager.player.PlayerManager packets = mockPacketEvents();
+        try {
+            Player target = player(40, -8, 0);
+            when(viewer.canSee(target)).thenReturn(true);
+            org.bukkit.metadata.MetadataValue vanished = mock(org.bukkit.metadata.MetadataValue.class);
+            when(vanished.asBoolean()).thenReturn(true);
+            when(target.getMetadata("vanished")).thenReturn(List.of(vanished));
+            othersHide = false; // Vanished, but the vanish plugin lets this viewer see them
+            listener.updateEntityForViewer(viewer, target);
+            listener.updateEntityForViewer(viewer, target);
+            verify(viewer).hidePlayer(plugin, target);
+            verify(packets, never()).sendPacket(any(), any(com.github.retrooper.packetevents.wrapper.PacketWrapper.class));
+        } finally {
+            com.github.retrooper.packetevents.PacketEvents.setAPI(null);
+        }
+    }
+
+    @Test
+    void unvanishPutsTheTabEntryBack() {
+        com.github.retrooper.packetevents.manager.player.PlayerManager packets = mockPacketEvents();
+        try {
+            Player target = player(40, -8, 0);
+            when(viewer.canSee(target)).thenReturn(true);
+            com.destroystokyo.paper.profile.PlayerProfile profile = mock(com.destroystokyo.paper.profile.PlayerProfile.class);
+            when(profile.getProperties()).thenReturn(Set.of(new com.destroystokyo.paper.profile.ProfileProperty("textures", "skin", "signed")));
+            when(target.getPlayerProfile()).thenReturn(profile);
+            when(target.getName()).thenReturn("Miner");
+            when(target.playerListName()).thenReturn(net.kyori.adventure.text.Component.text("Miner"));
+            when(target.getGameMode()).thenReturn(org.bukkit.GameMode.SURVIVAL);
+            when(target.getPing()).thenReturn(42);
+            when(target.getPlayerListOrder()).thenReturn(3);
+            when(viewer.isListed(target)).thenReturn(true);
+            othersHide = false;
+            listener.updateEntityForViewer(viewer, target); // Our hide, the entry stays
+            othersHide = true;
+            listener.updateEntityForViewer(viewer, target); // Vanished on top, entry goes
+            listener.updateEntityForViewer(viewer, target);
+            othersHide = false;
+            listener.updateEntityForViewer(viewer, target); // Un-vanished, still hidden by us
+            listener.updateEntityForViewer(viewer, target);
+            ArgumentCaptor<com.github.retrooper.packetevents.wrapper.PacketWrapper<?>> sent =
+                    ArgumentCaptor.forClass(com.github.retrooper.packetevents.wrapper.PacketWrapper.class);
+            verify(packets, times(2)).sendPacket(eq(viewer), sent.capture());
+            assertEquals(List.of(target.getUniqueId()),
+                    ((com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoRemove) sent.getAllValues().get(0)).getProfileIds());
+            var update = (com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoUpdate) sent.getAllValues().get(1);
+            assertTrue(update.getActions().contains(com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoUpdate.Action.ADD_PLAYER));
+            assertTrue(update.getActions().contains(com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_LISTED));
+            var entry = update.getEntries().get(0);
+            assertEquals(target.getUniqueId(), entry.getProfileId());
+            assertEquals("Miner", entry.getGameProfile().getName());
+            assertEquals(1, entry.getGameProfile().getTextureProperties().size());
+            assertTrue(entry.isListed());
+            assertEquals(42, entry.getLatency());
+            assertEquals(3, entry.getListOrder());
+            assertNull(entry.getDisplayName());
+            assertEquals(com.github.retrooper.packetevents.protocol.player.GameMode.SURVIVAL, entry.getGameMode());
+        } finally {
+            com.github.retrooper.packetevents.PacketEvents.setAPI(null);
+        }
+    }
+
+    @Test
+    void showWhileAnotherPluginStillHidesDropsTheKeptEntry() {
+        com.github.retrooper.packetevents.manager.player.PlayerManager packets = mockPacketEvents();
+        try {
+            when(viewer.getViewDistance()).thenReturn(10);
+            Player target = player(40, -8, 0);
+            when(viewer.canSee(target)).thenReturn(true);
+            othersHide = false;
+            listener.updateEntityForViewer(viewer, target); // Ours, the entry stays
+            verify(viewer).hidePlayer(plugin, target);
+            // A vanish plugin hides them too and they walk out of range before the next sync
+            when(viewer.canSee(target)).thenReturn(false);
+            when(target.getLocation()).thenReturn(new Location(world, 400, -8, 0));
+            listener.updateEntityForViewer(viewer, target);
+            verify(viewer).showPlayer(plugin, target);
+            verify(plugin).cancelTabRemoval(viewerId, target.getUniqueId()); // Nothing left over to swallow
+            verify(packets, times(1)).sendPacket(eq(viewer),
+                    any(com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoRemove.class));
+        } finally {
+            com.github.retrooper.packetevents.PacketEvents.setAPI(null);
+        }
+    }
+
+    @Test
+    void hideOnTopOfAnotherHideNeedsNoPackets() {
+        com.github.retrooper.packetevents.manager.player.PlayerManager packets = mockPacketEvents();
+        try {
+            Player target = player(40, -8, 0);
+            othersHide = true; // Vanished first, their hide already took the entry
+            listener.updateEntityForViewer(viewer, target);
+            listener.updateEntityForViewer(viewer, target);
+            verify(viewer).hidePlayer(plugin, target);
+            verify(plugin, never()).expectTabRemoval(viewerId, target.getUniqueId());
+            verify(packets, never()).sendPacket(any(), any(com.github.retrooper.packetevents.wrapper.PacketWrapper.class));
+        } finally {
+            com.github.retrooper.packetevents.PacketEvents.setAPI(null);
+        }
+    }
+
+    @Test
+    void sendDistancePastViewDistanceStillHides() {
+        // View 2 (48 blocks) and send 8 (144 blocks): forks allowing send past view still need this check
+        when(viewer.getViewDistance()).thenReturn(2);
+        when(viewer.getSendViewDistance()).thenReturn(8);
+        Player target = player(100, -8, 0), beyond = player(200, -8, 0);
+        listener.updateEntityForViewer(viewer, target);
+        listener.updateEntityForViewer(viewer, beyond);
+        verify(viewer).hidePlayer(plugin, target);
+        verify(viewer, never()).hidePlayer(plugin, beyond);
+    }
+
+    private com.github.retrooper.packetevents.manager.player.PlayerManager mockPacketEvents() {
+        com.github.retrooper.packetevents.PacketEventsAPI<?> api = mock(com.github.retrooper.packetevents.PacketEventsAPI.class);
+        com.github.retrooper.packetevents.manager.server.ServerManager versions = mock(com.github.retrooper.packetevents.manager.server.ServerManager.class);
+        when(versions.getVersion()).thenReturn(com.github.retrooper.packetevents.manager.server.ServerVersion.V_26_2);
+        when(api.getServerManager()).thenReturn(versions);
+        when(api.getSettings()).thenReturn(new com.github.retrooper.packetevents.settings.PacketEventsSettings());
+        when(api.getLogManager()).thenReturn(mock(com.github.retrooper.packetevents.util.LogManager.class));
+        com.github.retrooper.packetevents.manager.player.PlayerManager packets = mock(com.github.retrooper.packetevents.manager.player.PlayerManager.class);
+        when(api.getPlayerManager()).thenReturn(packets);
+        com.github.retrooper.packetevents.PacketEvents.setAPI(api);
+        return packets;
+    }
+
+    @Test
+    void movedScanResultStillApplies() throws Exception {
+        Scene scene = prepareScene();
+        trackVisibility(viewerId);
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        when(scene.snapshot.getBlockData(anyInt(), anyInt(), anyInt())).thenAnswer(call -> {
+            entered.countDown();
+            if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Snapshot not released");
+            return (int) call.getArgument(0) == 0 && (int) call.getArgument(1) == -8 && (int) call.getArgument(2) == 0
+                    ? scene.air : scene.solid;
+        });
+        try {
+            listener.updateVisibility(viewer);
+            tick.run();
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            when(viewer.getEyeLocation()).thenReturn(new Location(world, 6.5, -7.5, 0.5)); // Flew on meanwhile
+            release.countDown();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (plugin.getViewerState(viewerId).visibility().blockCount() == 0 && System.nanoTime() < deadline) {
+                Thread.sleep(5);
+                tick.run();
+            }
+            assertTrue(plugin.getViewerState(viewerId).visibility().blockCount() > 0, "an older result still beats none");
+            verify(scene.chunk, atLeast(2)).getChunkSnapshot(false, false, false); // Plus a fresh scan from the new spot
+        } finally { release.countDown(); }
+    }
+
+    @Test
+    void chunkArrivalOnlyFixesWhatThePacketGotWrong() {
+        Scene scene = prepareScene();
+        when(server.createBlockData(Material.AIR)).thenReturn(scene.air);
+        LongHashSet visible = new LongHashSet(2);
+        visible.add(Coordinates.block(12, -8, 0));
+        visible.add(Coordinates.block(13, -8, 0));
+        ViewerState state = new ViewerState(world.getUID(), -64, true, 0, -8, 0, new VisibilitySnapshot(visible, new LongHashSet(0)));
+        when(plugin.getViewerState(viewerId)).thenReturn(state);
+        LongHashSet real = new LongHashSet(2);
+        real.add(Coordinates.block(12, -8, 0)); // The chunk packet already had it right
+        real.add(Coordinates.block(14, -8, 0)); // Shown by the packet, hidden since
+        plugin.clientViews().get(viewerId, world.getUID()).chunkSent(0, 0, real);
+        listener.clientChunkSent(viewerId, world.getUID(), 0, 0);
+        tick.run();
+        ArgumentCaptor<Map<Position, BlockData>> updates = ArgumentCaptor.forClass(Map.class);
+        verify(viewer, atLeastOnce()).sendMultiBlockChange(updates.capture());
+        Map<Position, BlockData> all = new java.util.HashMap<>();
+        updates.getAllValues().forEach(all::putAll);
+        assertFalse(all.containsKey(Position.block(12, -8, 0)));
+        assertSame(scene.solid, all.get(Position.block(13, -8, 0)));
+        assertSame(scene.air, all.get(Position.block(14, -8, 0)));
+    }
+
+    @Test
+    void stoppingServerSkipsRestore() {
+        Player target = player(40, -8, 0);
+        when(server.getEntity(target.getUniqueId())).thenReturn(target);
+        listener.updateEntityForViewer(viewer, target);
+        doReturn(List.of(viewer)).when(server).getOnlinePlayers();
+        when(server.isStopping()).thenReturn(true);
+        listener.restoreAll();
+        verify(viewer, never()).showPlayer(plugin, target);
+        when(server.isStopping()).thenReturn(false);
+        listener.restoreAll(); // A plain plugin disable still puts everything back
+        verify(viewer).showPlayer(plugin, target);
+    }
+
+    @Test
+    void skippedLocalRefreshesDontUseTheBudget() {
+        prepareScene();
+        Player first = extraViewer(), second = extraViewer(), third = extraViewer();
+        listener.onMove(new PlayerMoveEvent(first, new Location(world, -0.3, -8, 0), first.getLocation()));
+        listener.onMove(new PlayerMoveEvent(second, new Location(world, -0.3, -8, 0), second.getLocation()));
+        for (int i = 0; i < 5 && !listener.queueStatus().contains("urgent=0"); i++) tick.run(); // Mocks are slow and the budget is time based
+        verify(first, atLeastOnce()).sendMultiBlockChange(anyMap());
+        verify(second, atLeastOnce()).sendMultiBlockChange(anyMap());
+        // Eyes did not move since, so these two get skipped and must not block the third
+        listener.onMove(new PlayerMoveEvent(first, new Location(world, -0.3, -8, 0), first.getLocation()));
+        listener.onMove(new PlayerMoveEvent(second, new Location(world, -0.3, -8, 0), second.getLocation()));
+        listener.onMove(new PlayerMoveEvent(third, new Location(world, -0.3, -8, 0), third.getLocation()));
+        tick.run();
+        verify(third, atLeastOnce()).sendMultiBlockChange(anyMap());
+        assertTrue(listener.queueStatus().contains("urgent=0"));
+    }
+
+    private Player player(double x, double y, double z) {
+        Player target = mock(Player.class);
+        UUID id = UUID.randomUUID();
+        when(target.getUniqueId()).thenReturn(id);
+        when(target.getWorld()).thenReturn(world);
+        when(target.getLocation()).thenReturn(new Location(world, x, y, z));
+        when(target.getHeight()).thenReturn(1.8);
+        when(server.getEntity(id)).thenReturn(target);
+        return target;
+    }
+
+    private Player extraViewer() {
+        Player extra = player(0, -8, 0);
+        UUID id = extra.getUniqueId();
+        when(extra.isOnline()).thenReturn(true);
+        when(extra.getEyeLocation()).thenReturn(new Location(world, 0.5, -7.5, 0.5));
+        when(extra.getSentChunkKeys()).thenReturn(Set.of(0L));
+        when(server.getPlayer(id)).thenReturn(extra);
+        ViewerState state = plugin.getViewerState(viewerId);
+        when(plugin.getViewerState(id)).thenReturn(state);
+        return extra;
+    }
+
+    @Test
+    void toggleStillRefreshesEveryClientChunk() {
+        Scene scene = prepareScene();
+        Chunk sent = mock(Chunk.class);
+        when(sent.getX()).thenReturn(0);
+        when(sent.getZ()).thenReturn(0);
+        when(viewer.getSentChunks()).thenReturn(Set.of(sent));
+        when(server.getWorld(world.getUID())).thenReturn(world);
+        doReturn(List.of(viewer)).when(server).getOnlinePlayers();
+        listener.resetAll(); // /antibase enable or disable changes every mask at once
+        tick.run();
+        verify(world).refreshChunk(0, 0);
+        verify(plugin).setVisibility(viewerId, VisibilitySnapshot.EMPTY);
     }
 }

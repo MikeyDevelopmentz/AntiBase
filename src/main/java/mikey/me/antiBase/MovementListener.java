@@ -15,9 +15,23 @@ import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
 import com.destroystokyo.paper.event.server.ServerTickEndEvent;
+import com.destroystokyo.paper.ClientOption;
+import com.destroystokyo.paper.profile.ProfileProperty;
+import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.PacketEventsAPI;
+import com.github.retrooper.packetevents.protocol.player.GameMode;
+import com.github.retrooper.packetevents.protocol.player.TextureProperty;
+import com.github.retrooper.packetevents.protocol.player.UserProfile;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoRemove;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoUpdate;
+import net.kyori.adventure.text.Component;
+import org.bukkit.metadata.MetadataValue;
 
+import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -37,14 +51,15 @@ import java.util.logging.Level;
 public final class MovementListener implements Listener {
     private final AntiBase plugin;
     private final BaseObfuscator obfuscator;
-    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS,
-            new ArrayBlockingQueue<>(2), runnable -> {
+    // A scan is one thread for a few ms: at least 2, then a quarter of the cores up to 8
+    private final int workers = Math.max(2, Math.min(8, Runtime.getRuntime().availableProcessors() / 4));
+    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(workers, workers, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(workers), runnable -> {
                 Thread thread = new Thread(runnable, "AntiBase-visibility");
                 thread.setDaemon(true);
                 return thread;
             });
-    // these are server thread only, dont touch from packet threads
-    // on folia region threads hit these too, thats why its all synchronized
+    // Accessed from server and Folia region threads and synchronized for Folia, never from packet threads
     private final Set<UUID> dirty = new LinkedHashSet<>();
     private final Set<UUID> urgent = new LinkedHashSet<>();
     private final Map<UUID, Set<Long>> corrections = new HashMap<>();
@@ -62,6 +77,15 @@ public final class MovementListener implements Listener {
     private final Map<UUID, TerrainChangeWork> terrainChanges = new LinkedHashMap<>();
     private final Set<ClientChunk> clientChunks = ConcurrentHashMap.newKeySet();
     private final ConcurrentLinkedQueue<ScanResult> completed = new ConcurrentLinkedQueue<>();
+    // Consecutive cancels per player. Past the limit the running scan lands anyway so it cannot starve
+    private final Map<UUID, Integer> cancelStreak = new HashMap<>();
+    private final Set<UUID> urgentScheduled = new HashSet<>();
+    // Players we hide whose tab entry is gone from that viewer because another plugin hides them too
+    private final Map<UUID, Set<UUID>> tabRemoved = new HashMap<>();
+    HideOwners hideOwners; // Package private so tests can swap it
+    private static final int MAX_CANCEL_STREAK = 3;
+    private static final long CAPTURE_NANOS = 2_000_000L, LOCAL_SCAN_NANOS = 3_000_000L;
+    private static final int MAX_LOCAL_SCANS = 8;
     private final ScheduledTask task;
     private int ticks;
 
@@ -69,6 +93,7 @@ public final class MovementListener implements Listener {
         this.plugin = plugin;
         this.obfuscator = obfuscator;
         blockUpdates = new BlockUpdates(plugin, obfuscator);
+        hideOwners = new HideOwners(plugin, plugin.getLogger());
         task = plugin.getServer().getGlobalRegionScheduler().runAtFixedRate(plugin, scheduled -> tick(), 1L, 1L);
     }
 
@@ -95,12 +120,30 @@ public final class MovementListener implements Listener {
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void onTeleport(PlayerTeleportEvent event) {
-        if (event.getTo() == null) return;
-        resetPlayer(event.getPlayer(), event.getTo());
+    public synchronized void onTeleport(PlayerTeleportEvent event) {
+        Location to = event.getTo();
+        if (to == null) return;
+        if (to.getWorld() != null && to.getWorld().equals(event.getPlayer().getWorld())) moveWithinWorld(event.getPlayer(), to);
+        else resetPlayer(event.getPlayer(), to);
     }
 
-    /** just marks dirty. captures + entity stuff stay on the server thread */
+    /** Pearls, chorus fruit, dismounts, beds, /tp and same-world respawns keep the view, and the
+     * next scan diff fixes it. Wiping it flashed nearby caves to AIR and resent chunks to everyone watching. */
+    synchronized void moveWithinWorld(Player player, Location destination) {
+        UUID id = player.getUniqueId();
+        floodWindows.remove(id);
+        localEyes.remove(id);
+        corrections.remove(id);
+        outdateScan(id);
+        plugin.interactions().expire(id);
+        plugin.updatePosition(player, destination);
+        if (plugin.isObfuscationEnabled() && !obfuscator.isWorldBlacklisted(destination.getWorld())) {
+            dirty.add(id);
+            urgent.add(id); // Local scan at the destination next tick, before the full one lands
+        }
+    }
+
+    /** Only marks the player dirty. Captures and entity work stay on the server thread. */
     public synchronized void updateVisibility(Player player) {
         if (plugin.isObfuscationEnabled() && !obfuscator.isWorldBlacklisted(player.getWorld())) {
             dirty.add(player.getUniqueId());
@@ -124,7 +167,7 @@ public final class MovementListener implements Listener {
                 eye.getWorld().getMinHeight(), eye.getWorld().getMaxHeight(), obfuscator.getScanRadius());
     }
 
-    /** packet threads call this when a chunk send lands. bukkit work stays on the server thread */
+    /** Packet threads call this when a chunk send lands. Bukkit work stays on the server thread. */
     void clientChunkSent(UUID player, UUID world, int x, int z) {
         clientChunks.add(new ClientChunk(player, world, x, z));
     }
@@ -142,12 +185,24 @@ public final class MovementListener implements Listener {
         received.forEach((id, chunks) -> {
             Player player = plugin.getServer().getPlayer(id);
             ViewerState state = plugin.getViewerState(id);
-            // a delta can get skipped before the client even had the chunk. retry even if the
-            // next scan is unchanged. walk the visible set once per player, not per chunk
-            state.visibility().forEachTerrainBlock(key -> {
-                if (chunks.contains(Coordinates.chunk(Coordinates.blockX(key) >> 4, Coordinates.blockZ(key) >> 4))) {
-                    blockUpdates.enqueue(id, state.worldId(), key);
-                }
+            ClientViewTracker.View view = plugin.clientViews().get(id, state.worldId());
+            int hideBelow = obfuscator.getHideBelowY();
+            int minSection = state.minHeight() >> 4, maxSection = (hideBelow - 1) >> 4;
+            // A delta can get skipped before the client even had the chunk. Only fix what the
+            // packet got wrong against the current view, and only read these columns
+            chunks.forEach(chunk -> {
+                int cx = Coordinates.chunkX(chunk), cz = Coordinates.chunkZ(chunk);
+                state.visibility().forEachTerrainBlockInColumn(cx, cz, minSection, maxSection, key -> {
+                    if (view == null || !view.wasReal(Coordinates.blockX(key), Coordinates.blockY(key), Coordinates.blockZ(key))) {
+                        blockUpdates.enqueue(id, state.worldId(), key);
+                    }
+                });
+                if (view != null) view.forEachReal(cx, cz, key -> {
+                    int x = Coordinates.blockX(key), y = Coordinates.blockY(key), z = Coordinates.blockZ(key);
+                    if (state.shouldHide(x, y, z, hideBelow) && !plugin.interactions().allows(id, state.worldId(), x, y, z)) {
+                        blockUpdates.enqueue(id, state.worldId(), key);
+                    }
+                });
             });
             updateVisibility(player);
             requestLocal(player);
@@ -157,12 +212,12 @@ public final class MovementListener implements Listener {
         });
     }
 
-    /** one request per observer per explosion, merged across blasts til end of tick */
+    /** Merges explosion edits into one request per observer until the end of the tick. */
     void queueExplosion(World world, Collection<Block> edited) {
         queueTerrainChanges(world, edited, false, false);
     }
 
-    /** falling blocks remove their source then place a block later. only placing can close space */
+    /** Falling blocks remove their source then place a block later. Only the placement can close space. */
     void queueFallingBlockChange(Block block, BlockData destination) {
         queueTerrainChanges(block.getWorld(), java.util.List.of(block), true, BlockOcclusion.classify(destination) == 1);
     }
@@ -200,8 +255,8 @@ public final class MovementListener implements Listener {
                 if (work.changed.size() < 8192) work.changed.add(key);
                 else work.overflow = true;
             });
-            // removing blocks keeps connectivity, so a falling column shouldnt eat the worker budget.
-            // a landing can seal a passage, kill any pre-landing capture right away.
+            // Removing blocks keeps connectivity, so a falling column should not eat the worker budget
+            // A landing can seal a passage, so kill any pre-landing capture right away
             if (closesSpace) {
                 work.closing = true;
                 invalidateVisibility(player);
@@ -211,7 +266,7 @@ public final class MovementListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public synchronized void onTickEnd(ServerTickEndEvent event) {
-        tickSnapshots.clear(); // edits landed after the scheduler capture
+        tickSnapshots.clear(); // Edits landed after the scheduler capture
         processPendingEntities();
         long deadline = System.nanoTime() + 8_000_000L;
         var pending = terrainChanges.entrySet().iterator();
@@ -221,7 +276,7 @@ public final class MovementListener implements Listener {
             UUID id = entry.getKey();
             TerrainChangeWork work = entry.getValue();
             Player player = plugin.getServer().getPlayer(id);
-            if (player != null && !plugin.getServer().isOwnedByCurrentRegion(player)) continue; // stays queued, the players region gets it
+            if (player != null && !plugin.getServer().isOwnedByCurrentRegion(player)) continue; // Stays queued for the player's region
             pending.remove();
             ViewerState state = plugin.getViewerState(id);
             if (player == null || !player.isOnline() || state == null || !state.worldId().equals(work.world)
@@ -257,7 +312,7 @@ public final class MovementListener implements Listener {
             patch.forEachTerrainBlock(key -> {
                 if (!state.visibility().isTerrainVisible(Coordinates.blockX(key), Coordinates.blockY(key), Coordinates.blockZ(key))) outgoing.add(key);
             });
-            work.changed.forEach(outgoing::add); // committed air/fluid/landed state gets resolved at send time
+            work.changed.forEach(outgoing::add); // Committed air, fluid and landed state get resolved at send time
             blockUpdates.sendNow(player, outgoing);
             if (work.explosion) plugin.diagnostics().count(id, ConsoleDebug.Metric.EXPLOSION_BATCHES, 1);
             if (work.physics) plugin.diagnostics().count(id, ConsoleDebug.Metric.PHYSICS_BATCHES, 1);
@@ -272,16 +327,26 @@ public final class MovementListener implements Listener {
         tickSnapshots.clear();
     }
 
-    /** a topology change must not get stomped by a scan of the old world thats still running */
+    /** A topology change must not be stomped by a scan of the old world that is still running. */
     synchronized void invalidateVisibility(Player player) {
         tickSnapshots.remove(player.getWorld().getUID());
         floodWindows.remove(player.getUniqueId());
         if (obfuscator.usesConnectedRendering()) invalidFloods.add(player.getUniqueId());
-        cancelScan(player.getUniqueId());
+        outdateScan(player.getUniqueId());
         updateVisibility(player);
     }
 
-    /** only pin blocks the player was actually shown, never a whole area */
+    /** The running scan read an older world, so cancel it. A builder or piston clock next to a
+     * player would kill every scan before it lands, so past a streak it lands, gets marked
+     * outdated and a fresh scan follows right after. */
+    private void outdateScan(UUID id) {
+        ScanTicket ticket = running.get(id);
+        if (ticket == null) return;
+        if (cancelStreak.merge(id, 1, Integer::sum) <= MAX_CANCEL_STREAK) cancelScan(id);
+        else ticket.outdated = true;
+    }
+
+    /** Pins only blocks the player was actually shown, never a whole area. */
     synchronized void protectInteraction(Player player, Block block, String operation, boolean cancelled) {
         if (!plugin.isObfuscationEnabled() || obfuscator.isWorldBlacklisted(block.getWorld())) return;
         UUID id = player.getUniqueId(), worldId = block.getWorld().getUID();
@@ -311,7 +376,7 @@ public final class MovementListener implements Listener {
                 + " pendingBlocks=" + blockUpdates.size()
                 + " explosions=" + terrainChanges.values().stream().filter(work -> work.explosion).count()
                 + " physics=" + terrainChanges.values().stream().filter(work -> work.physics).count()
-                + " clientChunks=" + clientChunks.size();
+                + " clientChunks=" + clientChunks.size() + " workers=" + workers;
     }
 
     private synchronized void tick() {
@@ -330,7 +395,7 @@ public final class MovementListener implements Listener {
             });
         });
         if (++ticks % 20 == 0 && plugin.isObfuscationEnabled()) {
-            // also catches other plugins edits + state changes with no event
+            // Also catches other plugins' edits and state changes with no event
             for (Player player : plugin.getServer().getOnlinePlayers()) updateVisibility(player);
         }
         ScanResult result;
@@ -348,20 +413,22 @@ public final class MovementListener implements Listener {
                 plugin.getLogger().log(Level.WARNING, "Visibility scan failed for " + ticket.playerId, result.error());
                 continue;
             }
-            // the flood stays valid anywhere in its component, even after moving around a corner
+            // The flood stays valid anywhere in its component, even after moving around a corner
             Location currentEye = player.getEyeLocation();
             boolean moved = currentEye.distanceSquared(ticket.origin) > 1;
-            if (moved && (!obfuscator.usesConnectedRendering() || !result.visibility().isConnected(
-                    currentEye.getBlockX(), currentEye.getBlockY(), currentEye.getBlockZ()))) {
-                plugin.diagnostics().count(ticket.playerId, ConsoleDebug.Metric.STALE_SCANS, 1);
-                dirty.add(ticket.playerId);
-                continue;
-            }
-            // only keep patches made after this capture. merging the whole old view could
+            boolean current = !ticket.outdated && (!moved || (obfuscator.usesConnectedRendering() && result.visibility().isConnected(
+                    currentEye.getBlockX(), currentEye.getBlockY(), currentEye.getBlockZ())));
+            // Only keep patches made after this capture, since merging the whole old view could
             // bring back a room a door closed before the capture
             VisibilitySnapshot next = result.visibility().withRevealed(ticket.revealed);
+            // An older result still beats the view the client has now, since dropping it leaves a
+            // fast flyer with no result at all
             applyResults(player, next);
-            if (obfuscator.usesConnectedRendering()) {
+            cancelStreak.remove(ticket.playerId);
+            if (!current) {
+                plugin.diagnostics().count(ticket.playerId, ConsoleDebug.Metric.STALE_SCANS, 1);
+                dirty.add(ticket.playerId);
+            } else if (obfuscator.usesConnectedRendering()) {
                 floodWindows.put(ticket.playerId, window(ticket.origin));
                 invalidFloods.remove(ticket.playerId);
             }
@@ -376,8 +443,10 @@ public final class MovementListener implements Listener {
         }
         Iterator<UUID> requests = dirty.iterator();
         int captures = 0;
-        int captureBudget = 1;
-        while (requests.hasNext() && running.size() < 2 && captures < captureBudget) {
+        // Captures run here on the tick thread, so give them a time budget. At least one per tick
+        long captureDeadline = System.nanoTime() + CAPTURE_NANOS;
+        while (requests.hasNext() && running.size() < workers && captures < workers
+                && (captures == 0 || System.nanoTime() < captureDeadline)) {
             UUID id = requests.next();
             if (running.containsKey(id)) continue;
             requests.remove();
@@ -393,7 +462,7 @@ public final class MovementListener implements Listener {
             captures++;
         }
         blockUpdates.flush(16384, 4096);
-        flushRefreshes(4); // full chunks are only for resets/restores
+        flushRefreshes(4); // Full chunks are only for resets and restores
         tickSnapshots.clear();
         if (ticks % 5 == 1 && plugin.isObfuscationEnabled()) {
             for (Player player : plugin.getServer().getOnlinePlayers()) onPlayerThread(player, () -> updateEntitiesVisibility(player));
@@ -401,53 +470,72 @@ public final class MovementListener implements Listener {
         if (ticks % 40 == 0) plugin.diagnostics().flush(plugin.getLogger(), queueStatus());
     }
 
-    /** next tick sees the committed break/cancel result, not the events old block */
+    /** The next tick sees the committed break or cancel result, not the event's old block. */
     private void processInteractions() {
         Iterator<UUID> pending = urgent.iterator();
         int scans = 0;
-        while (pending.hasNext() && scans++ < 2) {
+        long deadline = System.nanoTime() + LOCAL_SCAN_NANOS;
+        while (pending.hasNext() && scans < MAX_LOCAL_SCANS && (scans == 0 || System.nanoTime() < deadline)) {
             UUID id = pending.next();
             Player player = plugin.getServer().getPlayer(id);
             if (player != null && !plugin.getServer().isOwnedByCurrentRegion(player)) {
-                if (plugin.getServer().isGlobalTickThread()) onPlayerThread(player, this::processInteractions);
+                // Folia: the player's own region does it, scheduled once per player
+                if (plugin.isEnabled() && urgentScheduled.add(id)
+                        && player.getScheduler().run(plugin, task -> runUrgent(id), () -> retireUrgent(id)) == null) {
+                    urgentScheduled.remove(id);
+                }
                 continue;
             }
             pending.remove();
-            Set<Long> targets = corrections.remove(id);
-            if (player == null || !player.isOnline() || !plugin.isObfuscationEnabled()) continue;
-            World world = player.getWorld();
-            if (obfuscator.isWorldBlacklisted(world)) continue;
-            long start = System.nanoTime();
-            Location eye = player.getEyeLocation();
-            Location previousEye = localEyes.get(id);
-            if (targets == null && previousEye != null && previousEye.getWorld().equals(world)
-                    && previousEye.distanceSquared(eye) < 0.0625) continue;
-            if (eye.getY() - 8 >= obfuscator.getHideBelowY() && targets == null) continue;
-            localEyes.put(id, eye.clone());
-            Map<Long, ChunkSnapshot> snapshots = capture(world, eye, 8);
-            VisibilitySnapshot local = scanTerrain((x, y, z) -> {
-                ChunkSnapshot snapshot = snapshots.get(Coordinates.chunk(x >> 4, z >> 4));
-                return snapshot == null ? -1 : BlockOcclusion.classify(snapshot.getBlockData(x & 15, y, z & 15));
-            }, eye.getX(), eye.getY(), eye.getZ(), world.getMinHeight(), world.getMaxHeight(),
-                    obfuscator.getHideBelowY(), 8, 4096, 100000);
-            VisibilitySnapshot previousLocal = plugin.interactions().local(id, world.getUID(), local);
-            LongHashSet changes = new LongHashSet(256);
-            local.forEachTerrainBlock(key -> {
-                if (!previousLocal.isTerrainVisible(Coordinates.blockX(key), Coordinates.blockY(key), Coordinates.blockZ(key))) changes.add(key);
-            });
-            if (targets != null) for (long key : targets) {
-                int x = Coordinates.blockX(key), y = Coordinates.blockY(key), z = Coordinates.blockZ(key);
-                // keep the real correction even if the sight scan ran out of budget
-                if (plugin.interactions().allows(id, world.getUID(), x, y, z)) changes.add(key);
-            }
-            blockUpdates.sendNow(player, changes);
-            // a movement preview cant kill the full scan or distant reveals starve
-            if (targets != null) invalidateVisibility(player);
-            plugin.diagnostics().count(id, ConsoleDebug.Metric.LOCAL_SCANS, 1);
-            if (plugin.diagnostics().accepts(id)) plugin.diagnostics().sample(id,
-                    "localRefreshMs=" + ((System.nanoTime() - start) / 1_000_000)
-                            + " changes=" + changes.size() + " budgetCapReached=" + local.budgetLimited());
+            if (localRefresh(id, player)) scans++;
         }
+    }
+
+    private synchronized void runUrgent(UUID id) {
+        urgentScheduled.remove(id);
+        if (urgent.remove(id)) localRefresh(id, plugin.getServer().getPlayer(id));
+        tickSnapshots.clear();
+    }
+
+    private synchronized void retireUrgent(UUID id) { urgentScheduled.remove(id); }
+
+    private boolean localRefresh(UUID id, Player player) {
+        Set<Long> targets = corrections.remove(id);
+        if (player == null || !player.isOnline() || !plugin.isObfuscationEnabled()) return false;
+        World world = player.getWorld();
+        if (obfuscator.isWorldBlacklisted(world)) return false;
+        long start = System.nanoTime();
+        Location eye = player.getEyeLocation();
+        Location previousEye = localEyes.get(id);
+        if (targets == null && previousEye != null && previousEye.getWorld().equals(world)
+                && previousEye.distanceSquared(eye) < 0.0625) return false;
+        if (eye.getY() - 8 >= obfuscator.getHideBelowY() && targets == null) return false;
+        localEyes.put(id, eye.clone());
+        Map<Long, ChunkSnapshot> snapshots = capture(world, eye, 8);
+        VisibilitySnapshot local = scanTerrain((x, y, z) -> {
+            ChunkSnapshot snapshot = snapshots.get(Coordinates.chunk(x >> 4, z >> 4));
+            return snapshot == null ? -1 : BlockOcclusion.classify(snapshot.getBlockData(x & 15, y, z & 15));
+        }, eye.getX(), eye.getY(), eye.getZ(), world.getMinHeight(), world.getMaxHeight(),
+                obfuscator.getHideBelowY(), 8, 4096, 100000);
+        VisibilitySnapshot previousLocal = plugin.interactions().local(id, world.getUID(), local);
+        LongHashSet changes = new LongHashSet(256);
+        local.forEachTerrainBlock(key -> {
+            if (!previousLocal.isTerrainVisible(Coordinates.blockX(key), Coordinates.blockY(key), Coordinates.blockZ(key))) changes.add(key);
+        });
+        if (targets != null) for (long key : targets) {
+            int x = Coordinates.blockX(key), y = Coordinates.blockY(key), z = Coordinates.blockZ(key);
+            // Keep the real correction even if the sight scan ran out of budget
+            if (plugin.interactions().allows(id, world.getUID(), x, y, z)) changes.add(key);
+        }
+        blockUpdates.sendNow(player, changes);
+        // Queue a full rescan instead of cancelling, since damage and break corrections do not
+        // seal anything, places and pistons invalidate on their own, and cancelling would starve scans
+        if (targets != null) updateVisibility(player);
+        plugin.diagnostics().count(id, ConsoleDebug.Metric.LOCAL_SCANS, 1);
+        if (plugin.diagnostics().accepts(id)) plugin.diagnostics().sample(id,
+                "localRefreshMs=" + ((System.nanoTime() - start) / 1_000_000)
+                        + " changes=" + changes.size() + " budgetCapReached=" + local.budgetLimited());
+        return true;
     }
 
     private Map<Long, ChunkSnapshot> capture(World world, Location origin, int radius) {
@@ -495,7 +583,7 @@ public final class MovementListener implements Listener {
             });
         } catch (RejectedExecutionException exception) {
             running.remove(ticket.playerId);
-            // cancelled job might still be exiting. retry next move/world update
+            // A cancelled job might still be exiting, so retry on the next move or world update
         }
     }
 
@@ -518,7 +606,7 @@ public final class MovementListener implements Listener {
     private void applyResults(Player player, VisibilitySnapshot visibility) {
         ViewerState previous = plugin.getViewerState(player.getUniqueId());
         if (previous == null) return;
-        // publish first so packet filtering sees the new visibility before deltas go out
+        // Publish first so packet filtering sees the new visibility before deltas go out
         plugin.setVisibility(player.getUniqueId(), visibility);
         visibility.forEachChangedBlock(previous.visibility(), key ->
                 blockUpdates.enqueue(player.getUniqueId(), player.getWorld().getUID(), key));
@@ -541,7 +629,7 @@ public final class MovementListener implements Listener {
                 entry.getValue().remove(key);
                 int cx = Coordinates.chunkX(key), cz = Coordinates.chunkZ(key);
                 Runnable refresh = () -> { if (world.isChunkLoaded(cx, cz)) world.refreshChunk(cx, cz); };
-                // refreshChunk has to run on whatever region owns the chunk
+                // The refreshChunk call has to run on whatever region owns the chunk
                 if (plugin.getServer().isOwnedByCurrentRegion(world, cx, cz)) refresh.run();
                 else if (plugin.isEnabled()) plugin.getServer().getRegionScheduler().execute(plugin, world, cx, cz, refresh);
             });
@@ -560,7 +648,7 @@ public final class MovementListener implements Listener {
         for (Entity target : viewer.getNearbyEntities(64, 64, 64)) {
             if (!(target instanceof Player) && checked.add(target.getUniqueId())) updateEntityForViewer(viewer, target);
         }
-        // paper tracks mobs past the 64 block query, check those too
+        // Paper tracks mobs past the 64 block query, so check those too
         Set<UUID> tracked = trackedEntities.get(viewer.getUniqueId());
         if (tracked != null) for (UUID id : Set.copyOf(tracked)) {
             Entity target = plugin.getServer().getEntity(id);
@@ -578,13 +666,101 @@ public final class MovementListener implements Listener {
     }
 
     synchronized void updateEntityForViewer(Player viewer, Entity target) {
-        // both have to be on this region, cant be tracked across regions anyway
+        // Both have to be on this region, since entities cannot be tracked across regions anyway
         if (!plugin.getServer().isOwnedByCurrentRegion(viewer) || !plugin.getServer().isOwnedByCurrentRegion(target)) return;
         setEntityVisibility(viewer, target, entityVisibleAt(viewer, target, target.getLocation()));
+        if (target instanceof Player targetPlayer) syncTabEntry(viewer, targetPlayer);
     }
 
-    /** paper calls this before an entitys first pairing packets. hiding is deferred
-     * til the tracker callback returns, cancelling the event kills the pairing */
+    /**
+     * Our hide keeps the tab entry, but Bukkit only sends a removal for the first hide. A vanish
+     * plugin hiding a player we already hide sends nothing and they would stay in tab, so drop the
+     * entry ourselves, then put it back once ours is the only hide left (un-vanish sends nothing either).
+     */
+    private void syncTabEntry(Player viewer, Player target) {
+        Set<UUID> hidden = hiddenEntities.get(viewer.getUniqueId());
+        if (hidden == null || !hidden.contains(target.getUniqueId())) return; // Shown, so Bukkit owns the entry
+        boolean others = hiddenByOthers(viewer, target);
+        if (others == isTabRemoved(viewer.getUniqueId(), target.getUniqueId())) return;
+        setTabRemoved(viewer.getUniqueId(), target.getUniqueId(), others);
+        if (others) sendTabRemoval(viewer, target);
+        else sendTabEntry(viewer, target);
+    }
+
+    private boolean hiddenByOthers(Player viewer, Player target) {
+        Boolean others = hideOwners.hiddenByOthers(viewer, target);
+        return others != null ? others : isVanished(target);
+    }
+
+    private boolean isTabRemoved(UUID viewer, UUID target) {
+        Set<UUID> removed = tabRemoved.get(viewer);
+        return removed != null && removed.contains(target);
+    }
+
+    private boolean setTabRemoved(UUID viewer, UUID target, boolean removed) {
+        if (removed) return tabRemoved.computeIfAbsent(viewer, key -> new HashSet<>()).add(target);
+        Set<UUID> targets = tabRemoved.get(viewer);
+        if (targets == null || !targets.remove(target)) return false;
+        if (targets.isEmpty()) tabRemoved.remove(viewer);
+        return true;
+    }
+
+    private static void sendTabRemoval(Player viewer, Player target) {
+        PacketEventsAPI<?> api = PacketEvents.getAPI(); // Wrappers need it even to be built
+        if (api != null) api.getPlayerManager().sendPacket(viewer, new WrapperPlayServerPlayerInfoRemove(List.of(target.getUniqueId())));
+    }
+
+    /** Builds what Paper sends when a player gets listed, minus the chat session. Chat from a player
+     * the viewer cannot see goes out unsigned anyway, and our show later sends the full entry with it. */
+    private static void sendTabEntry(Player viewer, Player target) {
+        PacketEventsAPI<?> api = PacketEvents.getAPI();
+        if (api == null) return;
+        List<TextureProperty> textures = new ArrayList<>();
+        for (ProfileProperty property : target.getPlayerProfile().getProperties()) {
+            textures.add(new TextureProperty(property.getName(), property.getValue(), property.getSignature()));
+        }
+        // Null unless a plugin set one, since a display name would drop the team prefix/suffix
+        Component listName = target.playerListName();
+        Component name = listName == null || listName.equals(Component.text(target.getName())) ? null : listName;
+        boolean hat = true;
+        try {
+            hat = target.getClientOption(ClientOption.SKIN_PARTS).hasHatsEnabled();
+        } catch (RuntimeException ignored) { }
+        WrapperPlayServerPlayerInfoUpdate.PlayerInfo entry = new WrapperPlayServerPlayerInfoUpdate.PlayerInfo(
+                new UserProfile(target.getUniqueId(), target.getName(), textures), viewer.isListed(target),
+                target.getPing(), GameMode.valueOf(target.getGameMode().name()), name, null,
+                target.getPlayerListOrder(), hat);
+        api.getPlayerManager().sendPacket(viewer, new WrapperPlayServerPlayerInfoUpdate(EnumSet.of(
+                WrapperPlayServerPlayerInfoUpdate.Action.ADD_PLAYER, WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_GAME_MODE,
+                WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_LISTED, WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_LATENCY,
+                WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_DISPLAY_NAME, WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_LIST_ORDER,
+                WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_HAT), entry));
+    }
+
+    /** Metadata flag shared by vanish plugins such as SuperVanish, PremiumVanish and Essentials.
+     * Paper deprecated metadata, but it is still what they set. If it ever goes away, treat as not vanished. */
+    @SuppressWarnings("deprecation")
+    private static boolean isVanished(Player player) {
+        try {
+            for (MetadataValue value : player.getMetadata("vanished")) if (value.asBoolean()) return true;
+        } catch (LinkageError | UnsupportedOperationException ignored) { }
+        return false;
+    }
+
+    /** Past this distance Paper never pairs the entity, so hiding it there only makes canSee() false
+     * for every other plugin (msg, tpa, tab complete). Paper pairs out to the send distance capped by
+     * the tracking range, and keeps that at or below the view distance, but take the larger one so a
+     * fork that allows more cannot turn it into a leak. */
+    private static boolean inTrackingRange(Player viewer, Location target) {
+        int chunks = Math.max(viewer.getViewDistance(), viewer.getSendViewDistance());
+        if (chunks <= 0) return true; // Unknown, check it like normal
+        Location position = viewer.getLocation();
+        double limit = (chunks + 1) * 16.0;
+        return Math.abs(target.getX() - position.getX()) <= limit && Math.abs(target.getZ() - position.getZ()) <= limit;
+    }
+
+    /** Paper calls this before an entity's first pairing packets. Hiding is deferred until the
+     * tracker callback returns, and cancelling the event kills the pairing. */
     synchronized boolean trackEntity(Player viewer, Entity target) {
         trackedEntities.computeIfAbsent(viewer.getUniqueId(), key -> new HashSet<>()).add(target.getUniqueId());
         boolean visible = entityVisibleAt(viewer, target, target.getLocation());
@@ -610,14 +786,14 @@ public final class MovementListener implements Listener {
         for (Player viewer : destination.getWorld().getPlayers()) {
             if (!plugin.getServer().isOwnedByCurrentRegion(viewer)) continue;
             plugin.diagnostics().count(viewer.getUniqueId(), ConsoleDebug.Metric.ENTITY_TELEPORTS, 1);
-            // hide before the teleport packet, reveal only after the move commits
+            // Hide before the teleport packet, and reveal only after the move commits
             if (!entityVisibleAt(viewer, target, destination)) setEntityVisibility(viewer, target, false);
         }
     }
 
     private void processPendingEntities() {
         if (pendingEntities.isEmpty()) return;
-        // a cancelled pairing is already in papers seenBy set. set up the hide API
+        // A cancelled pairing is already in Paper's seenBy set. Set up the hide API
         // state before rechecking so even an instant reveal forces a fresh pairing
         Set<PendingPairing> pairings = Set.copyOf(pendingPairings);
         for (PendingPairing pair : pairings) {
@@ -643,7 +819,7 @@ public final class MovementListener implements Listener {
         ViewerState state = plugin.getViewerState(viewer.getUniqueId());
         if (!plugin.isObfuscationEnabled() || state == null || !state.protectedWorld()
                 || !viewer.getWorld().equals(location.getWorld()) || obfuscator.isWorldBlacklisted(viewer.getWorld())
-                || location.getBlockY() >= obfuscator.getHideBelowY()) return true;
+                || location.getBlockY() >= obfuscator.getHideBelowY() || !inTrackingRange(viewer, location)) return true;
         double height = target.getHeight();
         if (!Double.isFinite(height) || height <= 0) height = 1.8;
         boolean eligible = false;
@@ -652,13 +828,13 @@ public final class MovementListener implements Listener {
             eligible |= y >= obfuscator.getHideBelowY()
                     || state.visibility().isBlockVisible(location.getBlockX(), y, location.getBlockZ());
         }
-        // padding or stale terrain must not bypass the actual sight check
+        // Padding or stale terrain must not bypass the actual sight check
         return eligible && entityInSight(viewer, location, height);
     }
 
     private static final double[] ENTITY_SAMPLES = {0.5, 0.95, 0.05};
 
-    /** terrain connectivity must not turn into entity visibility through walls */
+    /** Terrain connectivity must not turn into entity visibility through walls. */
     private boolean entityInSight(Player viewer, Location target, double height) {
         World world = viewer.getWorld();
         Location eye = viewer.getEyeLocation();
@@ -684,13 +860,22 @@ public final class MovementListener implements Listener {
             recordEntityChange(viewer, target, true);
             if (target instanceof Player targetPlayer) {
                 plugin.setHidden(viewer.getUniqueId(), id, false);
+                plugin.cancelTabRemoval(viewer.getUniqueId(), id);
+                boolean alreadyRemoved = setTabRemoved(viewer.getUniqueId(), id, false);
                 viewer.showPlayer(plugin, targetPlayer);
+                // Someone else still hides them: Bukkit sent nothing, so the entry we kept has to go now
+                if (!alreadyRemoved && !viewer.canSee(targetPlayer)) sendTabRemoval(viewer, targetPlayer);
             } else viewer.showEntity(plugin, target);
         } else {
             if (!hidden.add(id)) return;
             recordEntityChange(viewer, target, false);
             if (target instanceof Player targetPlayer) {
-                // before hidePlayer, it fires the tab list packet synchronously
+                // The tab list packet fires synchronously from hidePlayer, but only if the hide reaches the client
+                // If someone else already hid them, their hide took the entry already
+                // Without readable Bukkit hide state we cannot tell who, so leave it unmarked
+                // and never add back an entry someone else removed
+                if (viewer.canSee(targetPlayer)) plugin.expectTabRemoval(viewer.getUniqueId(), id);
+                else if (Boolean.TRUE.equals(hideOwners.hiddenByOthers(viewer, targetPlayer))) setTabRemoved(viewer.getUniqueId(), id, true);
                 plugin.setHidden(viewer.getUniqueId(), id, true);
                 viewer.hidePlayer(plugin, targetPlayer);
             } else viewer.hideEntity(plugin, target);
@@ -707,7 +892,9 @@ public final class MovementListener implements Listener {
         }
     }
 
+    /** World change or plugin toggle. The client drops the old world's chunks itself. */
     synchronized void resetPlayer(Player player, Location destination) {
+        cancelStreak.remove(player.getUniqueId());
         floodWindows.remove(player.getUniqueId());
         invalidFloods.remove(player.getUniqueId());
         terrainChanges.remove(player.getUniqueId());
@@ -719,12 +906,8 @@ public final class MovementListener implements Listener {
         corrections.remove(player.getUniqueId());
         cancelScan(player.getUniqueId());
         restoreEntities(player);
-        ViewerState previous = plugin.getViewerState(player.getUniqueId());
-        if (previous != null && previous.worldId().equals(destination.getWorld().getUID())) {
-            applyResults(player, VisibilitySnapshot.EMPTY);
-            // also the temp interaction reveals, those arent in the full scan
-            queueClientChunks(player);
-        } else plugin.setVisibility(player.getUniqueId(), VisibilitySnapshot.EMPTY);
+        // No per-block clears: a toggle refreshes whole chunks (resetAll), and a new world starts empty
+        plugin.setVisibility(player.getUniqueId(), VisibilitySnapshot.EMPTY);
         plugin.updatePosition(player, destination);
         if (plugin.isObfuscationEnabled() && !obfuscator.isWorldBlacklisted(destination.getWorld())) dirty.add(player.getUniqueId());
     }
@@ -737,6 +920,8 @@ public final class MovementListener implements Listener {
     }
 
     public synchronized void restoreAll() {
+        // Stopping kicks everyone anyway, so resending every chunk to every player just slows the stop
+        if (plugin.getServer().isStopping()) return;
         for (Player player : plugin.getServer().getOnlinePlayers()) onPlayerThread(player, () -> {
             restoreEntities(player);
             queueClientChunks(player);
@@ -757,7 +942,7 @@ public final class MovementListener implements Listener {
         boolean skipped = false;
         for (UUID id : Set.copyOf(hidden)) {
             Entity target = plugin.getServer().getEntity(id);
-            // cant touch entities on other regions, keep those so the entity pass fixes them later
+            // Cannot touch entities on other regions, so keep those for the entity pass to fix later
             if (target != null && !plugin.getServer().isOwnedByCurrentRegion(target)) skipped = true;
             else if (target != null) setEntityVisibility(viewer, target, true);
         }
@@ -795,8 +980,12 @@ public final class MovementListener implements Listener {
         urgent.remove(id);
         corrections.remove(id);
         cancelScan(id);
+        cancelStreak.remove(id);
+        urgentScheduled.remove(id);
         hiddenEntities.remove(id);
         hiddenEntities.values().forEach(targets -> targets.remove(id));
+        tabRemoved.remove(id);
+        tabRemoved.values().forEach(targets -> targets.remove(id));
     }
 
     public synchronized void shutdown() {
@@ -820,6 +1009,9 @@ public final class MovementListener implements Listener {
         terrainChanges.clear();
         clientChunks.clear();
         hiddenEntities.clear();
+        cancelStreak.clear();
+        urgentScheduled.clear();
+        tabRemoved.clear();
     }
 
     private static final class ScanTicket {
@@ -828,7 +1020,8 @@ public final class MovementListener implements Listener {
         final Location origin;
         final long started = System.nanoTime();
         long captureNanos;
-        VisibilitySnapshot revealed = VisibilitySnapshot.EMPTY; // server thread only
+        VisibilitySnapshot revealed = VisibilitySnapshot.EMPTY; // Server thread only
+        boolean outdated; // A change landed after the capture but the scan was allowed to finish
         Future<?> future;
         ScanTicket(UUID playerId, UUID worldId, Location origin) {
             this.playerId = playerId;

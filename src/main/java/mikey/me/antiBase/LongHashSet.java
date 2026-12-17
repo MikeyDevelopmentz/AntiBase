@@ -2,7 +2,7 @@ package mikey.me.antiBase;
 
 import java.util.Arrays;
 
-/** long set that takes any long value, incl packed negative coords */
+/** Long set that accepts any long value, including packed negative coordinates. */
 public final class LongHashSet {
     private long[] table;
     private boolean[] occupied;
@@ -38,7 +38,7 @@ public final class LongHashSet {
         if (!occupied[index]) return false;
         occupied[index] = false;
         size--;
-        // reinsert the cluster after it, no tombstones so probes cant grind to a halt
+        // Reinsert the cluster after it instead of leaving tombstones that slow probes down
         for (index = (index + 1) & mask; occupied[index]; index = (index + 1) & mask) {
             long displaced = table[index];
             occupied[index] = false;

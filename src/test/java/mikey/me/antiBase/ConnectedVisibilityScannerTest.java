@@ -154,4 +154,14 @@ class ConnectedVisibilityScannerTest {
             assertEquals(reached, actualCells, "trial " + trial); assertEquals(surface, actualSurfaces);
         }
     }
+
+    @Test void reusedCellBufferStartsClean() {
+        VisibilitySnapshot open = scan((x,y,z) -> 0, .5, -18.5, .5);
+        assertTrue(open.isConnected(20, -18, 20));
+        VisibilitySnapshot sealed = scan((x,y,z) -> x == 0 && y == -19 && z == 0 ? 0 : 1, .5, -18.5, .5);
+        assertTrue(sealed.isConnected(0, -19, 0));
+        assertFalse(sealed.isConnected(1, -19, 0));
+        assertFalse(sealed.isConnected(20, -18, 20));
+        assertEquals(1, sealed.blockCount() - sealed.terrainCount());
+    }
 }

@@ -1,6 +1,6 @@
 package mikey.me.antiBase;
 
-/** preload a shell of solid blocks. never seed a flood with it */
+/** Preloads a shell of solid blocks behind visible terrain. Never seed a flood with it. */
 final class TerrainPadding {
     static VisibilitySnapshot add(VisibilityScanner.BlockAccess source, VisibilitySnapshot visible,
                                   ConnectedVisibilityScanner.Window bounds, int hideBelow, int layers, int maxReads) {
@@ -42,8 +42,8 @@ final class TerrainPadding {
                     || !examined.add(x, y, z)) return;
             if (reads >= maxReads || Thread.currentThread().isInterrupted()) { limited = true; return; }
             reads++;
-            // stop at air, fluids, partial blocks, missing chunks. padding must not jump
-            // into a sealed room and reveal it or grow the connected component
+            // Stop at air, fluids, partial blocks and missing chunks. Padding must not jump
+            // into a sealed room, reveal it or grow the connected component
             if (source.blockAt(x, y, z) != 1) return;
             padding.add(x, y, z);
             next.add(Coordinates.block(x, y, z));
